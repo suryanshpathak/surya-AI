@@ -23,7 +23,7 @@ Run locally with Docker Compose (mounts `./data` so SQLite & uploads persist):
 docker compose up -d --build
 ```
 
-Or deploy directly to Render using [../../render.yaml](../../render.yaml) (includes `/app/data` persistent disk and `/api/health` check).
+Or deploy directly to Render using [../../render.yaml](../../render.yaml) (`plan: free` with `/api/health` check; note that Render Free uses ephemeral storage on redeploy/sleep unless you upgrade to a paid persistent disk).
 
 When deploying behind HTTPS, set `COOKIE_SECURE=true`, update `ALLOWED_ORIGINS`, and set `GOOGLE_REDIRECT_URI` to `https://yourdomain.com/api/auth/google/callback` if using Google OAuth.
 
