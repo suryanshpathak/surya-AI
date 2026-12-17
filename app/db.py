@@ -41,6 +41,39 @@ def normalize_postgres_url(url: str) -> str:
     return normalized
 
 
+_PG_POOL_LOCK = threading.Lock()
+_PG_POOLS: dict[str, tuple[ConnectionPool, int]] = {}
+
+
+def _acquire_pg_pool(url: str) -> ConnectionPool:
+    with _PG_POOL_LOCK:
+        if url in _PG_POOLS:
+            pool, count = _PG_POOLS[url]
+            _PG_POOLS[url] = (pool, count + 1)
+            return pool
+        pool = ConnectionPool(
+            conninfo=url,
+            min_size=1,
+            max_size=5,
+            kwargs={"row_factory": dict_row, "prepare_threshold": 0},
+        )
+        _PG_POOLS[url] = (pool, 1)
+        return pool
+
+
+def _release_pg_pool(url: str) -> None:
+    with _PG_POOL_LOCK:
+        entry = _PG_POOLS.get(url)
+        if not entry:
+            return
+        pool, count = entry
+        if count <= 1:
+            _PG_POOLS.pop(url, None)
+            pool.close()
+        else:
+            _PG_POOLS[url] = (pool, count - 1)
+
+
 class Database:
     """Unified thread-safe database wrapper supporting SQLite (local) and PostgreSQL (production)."""
 
@@ -53,12 +86,7 @@ class Database:
         self._pg_pool: ConnectionPool | None = None
 
         if self.is_postgres:
-            self._pg_pool = ConnectionPool(
-                conninfo=self.database_url,
-                min_size=1,
-                max_size=10,
-                kwargs={"row_factory": dict_row, "prepare_threshold": 0},
-            )
+            self._pg_pool = _acquire_pg_pool(self.database_url)
         else:
             if db_path is None:
                 raise ValueError("db_path is required when database_url is not set.")
@@ -173,7 +201,7 @@ class Database:
 
     def close(self) -> None:
         if self._pg_pool is not None:
-            self._pg_pool.close()
+            _release_pg_pool(self.database_url)
             self._pg_pool = None
         if self._sqlite_conn is not None:
             self._sqlite_conn.close()
@@ -187,7 +215,7 @@ def create_checkpointer(db_path: Path | None, database_url: str = "") -> tuple[A
         pool = ConnectionPool(
             conninfo=url,
             min_size=1,
-            max_size=5,
+            max_size=3,
             kwargs={"autocommit": True, "prepare_threshold": 0},
         )
         checkpointer = PostgresSaver(pool)
