@@ -15,17 +15,24 @@ from langgraph.graph.state import CompiledStateGraph
 from langgraph.prebuilt import ToolNode, tools_condition
 
 from app.config import Settings, build_system_prompt
+from app.db import create_checkpointer
 from app.memory import (
     FeedbackStore,
     MemoryStore,
+    NoteStore,
     SessionStore,
     ShareStore,
     UsageStore,
-    create_sqlite_checkpointer,
 )
 from app.models import DEFAULT_MODEL_ID, SURYA_MODELS, get_model_spec
 from app.rag import DocumentStore
-from app.tools import CUSTOM_TOOLS, active_doc_store, active_memory_store, active_user_id
+from app.tools import (
+    CUSTOM_TOOLS,
+    active_doc_store,
+    active_memory_store,
+    active_note_store,
+    active_user_id,
+)
 
 
 class AgentState(MessagesState):
@@ -97,13 +104,15 @@ class ProjectAgent:
 
     def __init__(self, settings: Settings, llm: Any | None = None) -> None:
         self.settings = settings
-        self.sessions = SessionStore(settings.db_path)
-        self.memories = MemoryStore(settings.db_path)
-        self.documents = DocumentStore(settings.db_path)
-        self.usage = UsageStore(settings.db_path)
-        self.shares = ShareStore(settings.db_path)
-        self.feedback = FeedbackStore(settings.db_path)
-        self._checkpointer, self._ckpt_conn = create_sqlite_checkpointer(settings.db_path)
+        db_url = settings.database_url
+        self.sessions = SessionStore(settings.db_path, database_url=db_url)
+        self.memories = MemoryStore(settings.db_path, database_url=db_url)
+        self.notes = NoteStore(settings.db_path, database_url=db_url)
+        self.documents = DocumentStore(settings.db_path, database_url=db_url)
+        self.usage = UsageStore(settings.db_path, database_url=db_url)
+        self.shares = ShareStore(settings.db_path, database_url=db_url)
+        self.feedback = FeedbackStore(settings.db_path, database_url=db_url)
+        self._checkpointer, self._ckpt_conn = create_checkpointer(settings.db_path, database_url=db_url)
 
         self._llms_with_tools: dict[str, Any] = {}
         for mid in SURYA_MODELS:
@@ -147,12 +156,14 @@ class ProjectAgent:
         t_uid = active_user_id.set(user_id or "shared")
         t_doc = active_doc_store.set(self.documents)
         t_mem = active_memory_store.set(self.memories)
+        t_note = active_note_store.set(self.notes)
         try:
             yield
         finally:
             active_user_id.reset(t_uid)
             active_doc_store.reset(t_doc)
             active_memory_store.reset(t_mem)
+            active_note_store.reset(t_note)
 
     def _build_state_input(
         self,
@@ -327,6 +338,7 @@ class ProjectAgent:
     def close(self) -> None:
         self.sessions.close()
         self.memories.close()
+        self.notes.close()
         self.documents.close()
         self.usage.close()
         self.shares.close()

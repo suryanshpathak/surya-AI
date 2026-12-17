@@ -2,7 +2,6 @@ import hashlib
 import io
 import math
 import re
-import sqlite3
 import struct
 import zipfile
 import xml.etree.ElementTree as ET
@@ -13,6 +12,8 @@ from uuid import uuid4
 
 import sqlite_vec
 from pypdf import PdfReader
+
+from app.db import Database
 
 _WORD_RE = re.compile(r"[a-zA-Z0-9_]{2,}")
 ALLOWED_DOC_EXTENSIONS = {".pdf", ".docx", ".xlsx", ".txt", ".md", ".py", ".json", ".csv", ".log"}
@@ -147,26 +148,30 @@ def _pack_f32(vec: list[float]) -> bytes:
     return struct.pack(f"<{len(vec)}f", *vec)
 
 
-class DocumentStore:
-    """Per-user SQLite + sqlite-vec hybrid semantic and BM25 RAG store."""
+def _unpack_f32(blob: bytes | memoryview) -> list[float]:
+    raw = bytes(blob)
+    count = len(raw) // 4
+    return list(struct.unpack(f"<{count}f", raw))
 
-    def __init__(self, db_path: Path) -> None:
-        self.db_path = db_path
-        self.db_path.parent.mkdir(parents=True, exist_ok=True)
-        self._conn = sqlite3.connect(str(db_path), check_same_thread=False, timeout=10.0)
-        self._conn.row_factory = sqlite3.Row
+
+class DocumentStore:
+    """Per-user PostgreSQL/SQLite hybrid semantic + BM25 RAG store."""
+
+    def __init__(self, db_path: Path, database_url: str = "") -> None:
+        self.db = Database(db_path=db_path, database_url=database_url)
         self._vec_enabled = False
-        try:
-            self._conn.enable_load_extension(True)
-            sqlite_vec.load(self._conn)
-            self._conn.enable_load_extension(False)
-            self._vec_enabled = True
-        except Exception:
-            self._vec_enabled = False
+        if not self.db.is_postgres and self.db._sqlite_conn is not None:
+            try:
+                self.db._sqlite_conn.enable_load_extension(True)
+                sqlite_vec.load(self.db._sqlite_conn)
+                self.db._sqlite_conn.enable_load_extension(False)
+                self._vec_enabled = True
+            except Exception:
+                self._vec_enabled = False
         self._init_schema()
 
     def _init_schema(self) -> None:
-        self._conn.execute(
+        self.db.execute(
             """
             CREATE TABLE IF NOT EXISTS user_documents (
                 doc_id TEXT PRIMARY KEY,
@@ -176,25 +181,29 @@ class DocumentStore:
                 chunk_count INTEGER NOT NULL,
                 created_at TEXT NOT NULL
             )
-            """
+            """,
+            commit=True,
         )
-        self._conn.execute(
-            """
+        self.db.execute(
+            f"""
             CREATE TABLE IF NOT EXISTS document_chunks (
-                chunk_id INTEGER PRIMARY KEY AUTOINCREMENT,
+                chunk_id {self.db.auto_id_col},
                 doc_id TEXT NOT NULL,
                 user_id TEXT NOT NULL,
                 filename TEXT NOT NULL,
                 chunk_index INTEGER NOT NULL,
-                content TEXT NOT NULL
+                content TEXT NOT NULL,
+                embedding {self.db.blob_col}
             )
-            """
+            """,
+            commit=True,
         )
+        self.db.ensure_column("document_chunks", "embedding", self.db.blob_col)
         if self._vec_enabled:
-            self._conn.execute(
-                f"CREATE VIRTUAL TABLE IF NOT EXISTS vec_chunks USING vec0(chunk_id INTEGER PRIMARY KEY, embedding float[{EMBED_DIM}])"
+            self.db.execute(
+                f"CREATE VIRTUAL TABLE IF NOT EXISTS vec_chunks USING vec0(chunk_id INTEGER PRIMARY KEY, embedding float[{EMBED_DIM}])",
+                commit=True,
             )
-        self._conn.commit()
 
     def add_document(self, user_id: str, filename: str, raw_bytes: bytes) -> dict:
         """Extract, chunk, embed, and index an uploaded file for `user_id`."""
@@ -204,30 +213,32 @@ class DocumentStore:
 
         doc_id = uuid4().hex[:12]
         now = datetime.now(timezone.utc).isoformat()
-        self._conn.execute(
+        self.db.execute(
             """
             INSERT INTO user_documents (doc_id, user_id, filename, char_count, chunk_count, created_at)
             VALUES (?, ?, ?, ?, ?, ?)
             """,
             (doc_id, user_id, safe_name, len(text), len(chunks), now),
+            commit=True,
         )
 
         for idx, chunk_str in enumerate(chunks):
-            cur = self._conn.execute(
+            vec_blob = _pack_f32(embed_text(chunk_str))
+            chunk_id = self.db.insert_returning_id(
                 """
-                INSERT INTO document_chunks (doc_id, user_id, filename, chunk_index, content)
-                VALUES (?, ?, ?, ?, ?)
+                INSERT INTO document_chunks (doc_id, user_id, filename, chunk_index, content, embedding)
+                VALUES (?, ?, ?, ?, ?, ?)
                 """,
-                (doc_id, user_id, safe_name, idx, chunk_str),
+                (doc_id, user_id, safe_name, idx, chunk_str, vec_blob),
+                id_col="chunk_id",
             )
-            if self._vec_enabled and cur.lastrowid is not None:
-                vec_blob = _pack_f32(embed_text(chunk_str))
-                self._conn.execute(
+            if self._vec_enabled and chunk_id:
+                self.db.execute(
                     "INSERT INTO vec_chunks (chunk_id, embedding) VALUES (?, ?)",
-                    (cur.lastrowid, vec_blob),
+                    (chunk_id, vec_blob),
+                    commit=True,
                 )
 
-        self._conn.commit()
         return {
             "doc_id": doc_id,
             "filename": safe_name,
@@ -237,56 +248,56 @@ class DocumentStore:
         }
 
     def list_documents(self, user_id: str) -> list[dict]:
-        rows = self._conn.execute(
+        return self.db.fetchall(
             "SELECT doc_id, filename, char_count, chunk_count, created_at "
             "FROM user_documents WHERE user_id = ? ORDER BY created_at DESC",
             (user_id,),
-        ).fetchall()
-        return [dict(r) for r in rows]
+        )
 
     def delete_document(self, user_id: str, doc_id: str) -> bool:
-        row = self._conn.execute(
-            "SELECT 1 FROM user_documents WHERE doc_id = ? AND user_id = ?",
+        if not self.db.fetchone(
+            "SELECT 1 AS ok FROM user_documents WHERE doc_id = ? AND user_id = ?",
             (doc_id, user_id),
-        ).fetchone()
-        if not row:
+        ):
             return False
         if self._vec_enabled:
-            chunk_ids = [
-                r["chunk_id"]
-                for r in self._conn.execute(
-                    "SELECT chunk_id FROM document_chunks WHERE doc_id = ? AND user_id = ?",
-                    (doc_id, user_id),
-                ).fetchall()
-            ]
-            for cid in chunk_ids:
-                self._conn.execute("DELETE FROM vec_chunks WHERE chunk_id = ?", (cid,))
-        self._conn.execute("DELETE FROM document_chunks WHERE doc_id = ? AND user_id = ?", (doc_id, user_id))
-        self._conn.execute("DELETE FROM user_documents WHERE doc_id = ? AND user_id = ?", (doc_id, user_id))
-        self._conn.commit()
+            rows = self.db.fetchall(
+                "SELECT chunk_id FROM document_chunks WHERE doc_id = ? AND user_id = ?",
+                (doc_id, user_id),
+            )
+            for r in rows:
+                self.db.execute("DELETE FROM vec_chunks WHERE chunk_id = ?", (r["chunk_id"],), commit=True)
+        self.db.execute("DELETE FROM document_chunks WHERE doc_id = ? AND user_id = ?", (doc_id, user_id), commit=True)
+        self.db.execute("DELETE FROM user_documents WHERE doc_id = ? AND user_id = ?", (doc_id, user_id), commit=True)
         return True
 
     def search(self, user_id: str, query: str, top_k: int = 4) -> list[dict]:
-        """Rank user document chunks using hybrid sqlite-vec semantic similarity + BM25."""
-        rows = self._conn.execute(
-            "SELECT chunk_id, filename, chunk_index, content FROM document_chunks WHERE user_id = ?",
+        """Rank user document chunks using hybrid semantic similarity + BM25."""
+        rows = self.db.fetchall(
+            "SELECT chunk_id, filename, chunk_index, content, embedding FROM document_chunks WHERE user_id = ?",
             (user_id,),
-        ).fetchall()
+        )
         if not rows:
             return []
 
         vec_scores: dict[int, float] = {}
-        if self._vec_enabled and query.strip():
-            q_blob = _pack_f32(embed_text(query))
+        q_vec = embed_text(query) if query.strip() else []
+        if self._vec_enabled and q_vec:
+            q_blob = _pack_f32(q_vec)
             limit = min(max(top_k * 5, 20), len(rows))
-            vec_rows = self._conn.execute(
+            vec_rows = self.db.fetchall(
                 "SELECT chunk_id, distance FROM vec_chunks WHERE embedding MATCH ? AND k = ?",
                 (q_blob, limit),
-            ).fetchall()
+            )
             for vr in vec_rows:
-                # L2 distance on unit vectors -> similarity in [0, 1]
                 sim = max(0.0, 1.0 - (float(vr["distance"]) ** 2) / 2.0)
                 vec_scores[int(vr["chunk_id"])] = sim
+        elif q_vec:
+            for r in rows:
+                if r.get("embedding"):
+                    c_vec = _unpack_f32(r["embedding"])
+                    sim = max(0.0, sum(a * b for a, b in zip(q_vec, c_vec)))
+                    vec_scores[int(r["chunk_id"])] = sim
 
         q_tokens = _tokenize(query)
         docs_tokens = [_tokenize(r["content"]) for r in rows]
@@ -298,7 +309,7 @@ class DocumentStore:
             for term in set(tokens):
                 df[term] += 1
 
-        scored: list[tuple[float, sqlite3.Row]] = []
+        scored: list[tuple[float, dict]] = []
         k1, b = 1.5, 0.75
         q_lower = query.strip().lower()
         for row, tokens in zip(rows, docs_tokens):
@@ -332,4 +343,4 @@ class DocumentStore:
         ]
 
     def close(self) -> None:
-        self._conn.close()
+        self.db.close()

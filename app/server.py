@@ -29,7 +29,7 @@ from app.auth import (
 from app.billing import BillingStore, RazorpayNotConfiguredError, UpgradeRequiredError
 from app.config import AI_NAME, PERSONAS, Settings, load_settings
 from app.email_service import send_password_reset_email, send_verification_email
-from app.memory import create_sqlite_backup
+from app.memory import create_sqlite_backup, export_json_backup
 from app.models import DEFAULT_MODEL_ID, SURYA_MODELS, plan_allows_model
 from app.ratelimit import SlidingWindowLimiter
 
@@ -197,6 +197,7 @@ def create_app(
             settings.db_path,
             admin_email=settings.admin_email,
             require_email_verification=settings.require_email_verification,
+            database_url=settings.database_url,
         )
         billing = custom_billing_store or BillingStore(settings)
         app.state.agent = agent
@@ -336,6 +337,7 @@ def create_app(
         return {
             "status": "ok",
             "name": AI_NAME,
+            "database_backend": "postgresql" if app.state.users.db.is_postgres else "sqlite",
             "api_key_configured": "yes" if app.state.settings.google_api_key else "no",
             "google_oauth_configured": (
                 "yes"
@@ -709,9 +711,7 @@ def create_app(
         _admin: dict[str, str] = Depends(require_admin),
     ) -> dict:
         billing: BillingStore = app.state.billing
-        row = billing._conn.execute(
-            "SELECT user_id FROM payment_orders WHERE order_id = ?", (order_id,)
-        ).fetchone()
+        row = billing.get_order_by_id(order_id)
         if not row:
             raise HTTPException(status_code=404, detail="Order not found.")
         try:
@@ -747,16 +747,20 @@ def create_app(
             raise HTTPException(status_code=404, detail="User not found.")
         return {"user_id": user_id, "role": payload.role.strip().lower()}
 
+    def _make_backup_file() -> Path:
+        backups_dir = app.state.settings.db_path.parent / "backups"
+        if app.state.users.db.is_postgres:
+            return export_json_backup(app.state.users.db, backups_dir)
+        return create_sqlite_backup(app.state.settings.db_path, backups_dir)
+
     @app.post("/api/admin/backup")
     def admin_create_backup(_admin: dict[str, str] = Depends(require_admin)) -> dict:
-        backups_dir = app.state.settings.db_path.parent / "backups"
-        path = create_sqlite_backup(app.state.settings.db_path, backups_dir)
+        path = _make_backup_file()
         return {"filename": path.name, "size_bytes": path.stat().st_size}
 
     @app.get("/api/admin/backup")
     def admin_download_backup(_admin: dict[str, str] = Depends(require_admin)) -> FileResponse:
-        backups_dir = app.state.settings.db_path.parent / "backups"
-        path = create_sqlite_backup(app.state.settings.db_path, backups_dir)
+        path = _make_backup_file()
         return FileResponse(
             path,
             media_type="application/octet-stream",

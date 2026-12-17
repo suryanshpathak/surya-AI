@@ -1,7 +1,6 @@
 import hashlib
 import hmac
 import json
-import sqlite3
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from uuid import uuid4
@@ -9,6 +8,7 @@ from uuid import uuid4
 import httpx
 
 from app.config import Settings
+from app.db import Database
 from app.models import SURYA_MODELS, SuryaModelSpec, get_model_spec, plan_allows_model
 
 
@@ -32,13 +32,11 @@ class BillingStore:
     def __init__(self, settings: Settings, db_path: Path | None = None) -> None:
         self.settings = settings
         path = db_path or settings.db_path
-        path.parent.mkdir(parents=True, exist_ok=True)
-        self._conn = sqlite3.connect(str(path), check_same_thread=False, timeout=10.0)
-        self._conn.row_factory = sqlite3.Row
+        self.db = Database(db_path=path, database_url=settings.database_url)
         self._init_schema()
 
     def _init_schema(self) -> None:
-        self._conn.execute(
+        self.db.execute(
             """
             CREATE TABLE IF NOT EXISTS user_subscriptions (
                 user_id TEXT PRIMARY KEY,
@@ -47,9 +45,10 @@ class BillingStore:
                 expires_at TEXT NOT NULL DEFAULT '',
                 updated_at TEXT NOT NULL
             )
-            """
+            """,
+            commit=True,
         )
-        self._conn.execute(
+        self.db.execute(
             """
             CREATE TABLE IF NOT EXISTS payment_orders (
                 order_id TEXT PRIMARY KEY,
@@ -63,19 +62,19 @@ class BillingStore:
                 created_at TEXT NOT NULL,
                 paid_at TEXT NOT NULL DEFAULT ''
             )
-            """
+            """,
+            commit=True,
         )
-        self._conn.commit()
 
     def razorpay_configured(self) -> bool:
         return bool(self.settings.razorpay_key_id and self.settings.razorpay_key_secret)
 
     def get_subscription(self, user_id: str) -> dict:
         """Return active subscription state, downgrading expired paid plans to free."""
-        row = self._conn.execute(
+        row = self.db.fetchone(
             "SELECT user_id, plan_id, tier, expires_at, updated_at FROM user_subscriptions WHERE user_id = ?",
             (user_id,),
-        ).fetchone()
+        )
         if not row:
             return {
                 "plan_id": "surya-mini",
@@ -180,14 +179,14 @@ class BillingStore:
             rzp_order = resp.json()
 
         order_id = rzp_order["id"]
-        self._conn.execute(
+        self.db.execute(
             """
             INSERT INTO payment_orders (order_id, user_id, plan_id, amount_paise, currency, mode, status, created_at)
             VALUES (?, ?, ?, ?, ?, ?, ?, ?)
             """,
             (order_id, user_id, spec.model_id, spec.price_paise, "INR", "razorpay", "created", now),
+            commit=True,
         )
-        self._conn.commit()
 
         return {
             "key_id": self.settings.razorpay_key_id,
@@ -209,7 +208,7 @@ class BillingStore:
             if spec.duration_days > 0
             else ""
         )
-        self._conn.execute(
+        self.db.execute(
             """
             INSERT INTO user_subscriptions (user_id, plan_id, tier, expires_at, updated_at)
             VALUES (?, ?, ?, ?, ?)
@@ -220,18 +219,21 @@ class BillingStore:
                 updated_at = excluded.updated_at
             """,
             (user_id, spec.model_id, spec.tier, expires_at, now.isoformat()),
+            commit=True,
         )
-        self._conn.commit()
         return self.get_subscription(user_id)
 
     def _mark_order_paid_and_activate(self, order_id: str, user_id: str, plan_id: str, payment_id: str) -> dict:
         now = datetime.now(timezone.utc).isoformat()
-        self._conn.execute(
+        self.db.execute(
             "UPDATE payment_orders SET status = 'paid', payment_id = ?, paid_at = ? WHERE order_id = ?",
             (payment_id, now, order_id),
+            commit=True,
         )
-        self._conn.commit()
         return self.activate_plan(user_id, plan_id)
+
+    def get_order_by_id(self, order_id: str) -> dict | None:
+        return self.db.fetchone("SELECT * FROM payment_orders WHERE order_id = ?", (order_id,))
 
     def verify_razorpay_payment(
         self,
@@ -244,10 +246,10 @@ class BillingStore:
         if not self.razorpay_configured():
             raise RazorpayNotConfiguredError("Razorpay keys are not configured.")
 
-        order = self._conn.execute(
+        order = self.db.fetchone(
             "SELECT * FROM payment_orders WHERE order_id = ? AND user_id = ?",
             (order_id, user_id),
-        ).fetchone()
+        )
         if not order:
             raise ValueError("Payment order not found for this account.")
         if order["status"] == "paid":
@@ -269,10 +271,10 @@ class BillingStore:
         if not self.razorpay_configured():
             raise RazorpayNotConfiguredError("Razorpay keys are not configured.")
 
-        order = self._conn.execute(
+        order = self.db.fetchone(
             "SELECT * FROM payment_orders WHERE order_id = ? AND user_id = ?",
             (order_id, user_id),
-        ).fetchone()
+        )
         if not order:
             raise ValueError("Payment order not found for this account.")
         if order["status"] == "paid":
@@ -319,9 +321,7 @@ class BillingStore:
         if not order_id:
             return {"status": "ignored", "event": event_type}
 
-        order = self._conn.execute(
-            "SELECT * FROM payment_orders WHERE order_id = ?", (order_id,)
-        ).fetchone()
+        order = self.db.fetchone("SELECT * FROM payment_orders WHERE order_id = ?", (order_id,))
         if not order:
             return {"status": "order_not_found", "order_id": order_id}
 
@@ -330,32 +330,31 @@ class BillingStore:
         return {"status": "activated", "order_id": order_id}
 
     def list_orders(self, user_id: str) -> list[dict]:
-        rows = self._conn.execute(
+        return self.db.fetchall(
             "SELECT order_id, plan_id, amount_paise, currency, mode, status, payment_id, created_at, paid_at "
             "FROM payment_orders WHERE user_id = ? ORDER BY created_at DESC",
             (user_id,),
-        ).fetchall()
-        return [dict(r) for r in rows]
+        )
 
     def admin_summary(self) -> dict:
         """Return aggregate billing metrics and recent Razorpay orders for admins."""
-        paid_row = self._conn.execute(
+        paid_row = self.db.fetchone(
             "SELECT COUNT(*) AS paid_orders, COALESCE(SUM(amount_paise), 0) AS revenue_paise "
             "FROM payment_orders WHERE status = 'paid'"
-        ).fetchone()
-        active_subs = self._conn.execute(
+        )
+        active_subs = self.db.fetchone(
             "SELECT COUNT(*) AS cnt FROM user_subscriptions WHERE tier != 'free'"
-        ).fetchone()
-        orders = self._conn.execute(
+        )
+        orders = self.db.fetchall(
             "SELECT order_id, user_id, plan_id, amount_paise, currency, status, payment_id, created_at, paid_at "
             "FROM payment_orders ORDER BY created_at DESC LIMIT 50"
-        ).fetchall()
+        )
         return {
-            "paid_orders": paid_row["paid_orders"] if paid_row else 0,
-            "revenue_inr": (paid_row["revenue_paise"] // 100) if paid_row else 0,
-            "active_paid_subscriptions": active_subs["cnt"] if active_subs else 0,
-            "recent_orders": [dict(o) for o in orders],
+            "paid_orders": int(paid_row["paid_orders"]) if paid_row else 0,
+            "revenue_inr": int(paid_row["revenue_paise"]) // 100 if paid_row else 0,
+            "active_paid_subscriptions": int(active_subs["cnt"]) if active_subs else 0,
+            "recent_orders": orders,
         }
 
     def close(self) -> None:
-        self._conn.close()
+        self.db.close()

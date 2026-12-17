@@ -7,6 +7,8 @@ services:
     envVars:
       - key: COOKIE_SECURE
         value: "true"
+      - key: DATABASE_URL
+        sync: false
       - key: GOOGLE_API_KEY
         sync: false
       - key: AUTH_SECRET_KEY

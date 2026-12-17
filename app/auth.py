@@ -4,11 +4,12 @@ import hmac
 import json
 import re
 import secrets
-import sqlite3
 import time
 from datetime import datetime, timezone
 from pathlib import Path
 from uuid import uuid4
+
+from app.db import Database
 
 _EMAIL_RE = re.compile(r"^[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}$")
 
@@ -119,24 +120,23 @@ class EmailNotVerifiedError(Exception):
 
 
 class UserStore:
-    """SQLite-backed user accounts, roles, email verifications, and password-reset store."""
+    """PostgreSQL/SQLite-backed user accounts, roles, email verifications, and password resets."""
 
     def __init__(
         self,
         db_path: Path,
         admin_email: str = "",
         require_email_verification: bool = False,
+        database_url: str = "",
     ) -> None:
         self.db_path = db_path
         self.admin_email = admin_email.strip().lower()
         self.require_email_verification = require_email_verification
-        self.db_path.parent.mkdir(parents=True, exist_ok=True)
-        self._conn = sqlite3.connect(str(db_path), check_same_thread=False, timeout=10.0)
-        self._conn.row_factory = sqlite3.Row
+        self.db = Database(db_path=db_path, database_url=database_url)
         self._init_schema()
 
     def _init_schema(self) -> None:
-        self._conn.execute(
+        self.db.execute(
             """
             CREATE TABLE IF NOT EXISTS users (
                 user_id TEXT PRIMARY KEY,
@@ -147,39 +147,37 @@ class UserStore:
                 email_verified INTEGER NOT NULL DEFAULT 1,
                 created_at TEXT NOT NULL
             )
-            """
+            """,
+            commit=True,
         )
-        cols = {row["name"] for row in self._conn.execute("PRAGMA table_info(users)").fetchall()}
-        if "role" not in cols:
-            self._conn.execute("ALTER TABLE users ADD COLUMN role TEXT NOT NULL DEFAULT 'user'")
-        if "email_verified" not in cols:
-            self._conn.execute(
-                "ALTER TABLE users ADD COLUMN email_verified INTEGER NOT NULL DEFAULT 1"
-            )
-        self._conn.execute(
+        self.db.ensure_column("users", "role", "TEXT NOT NULL DEFAULT 'user'")
+        self.db.ensure_column("users", "email_verified", "INTEGER NOT NULL DEFAULT 1")
+        self.db.execute(
             """
             CREATE TABLE IF NOT EXISTS password_resets (
                 token_hash TEXT PRIMARY KEY,
                 user_id TEXT NOT NULL,
                 expires_at INTEGER NOT NULL
             )
-            """
+            """,
+            commit=True,
         )
-        self._conn.execute(
+        self.db.execute(
             """
             CREATE TABLE IF NOT EXISTS email_verifications (
                 email TEXT PRIMARY KEY,
                 code_hash TEXT NOT NULL,
                 expires_at INTEGER NOT NULL
             )
-            """
+            """,
+            commit=True,
         )
         if self.admin_email:
-            self._conn.execute(
+            self.db.execute(
                 "UPDATE users SET role = 'admin' WHERE email = ?",
                 (self.admin_email,),
+                commit=True,
             )
-        self._conn.commit()
 
     def create_user(self, name: str, email: str, password: str) -> dict:
         """Validate and register a new user account."""
@@ -189,10 +187,7 @@ class UserStore:
         clean_email = validate_email(email)
         validate_password_strength(password)
 
-        existing = self._conn.execute(
-            "SELECT 1 FROM users WHERE email = ?", (clean_email,)
-        ).fetchone()
-        if existing:
+        if self.db.fetchone("SELECT 1 AS ok FROM users WHERE email = ?", (clean_email,)):
             raise DuplicateEmailError("An account with this email already exists.")
 
         user_id = uuid4().hex[:16]
@@ -201,14 +196,14 @@ class UserStore:
         role = "admin" if (self.admin_email and clean_email == self.admin_email) else "user"
         verified = 0 if self.require_email_verification else 1
 
-        self._conn.execute(
+        self.db.execute(
             """
             INSERT INTO users (user_id, name, email, password_hash, role, email_verified, created_at)
             VALUES (?, ?, ?, ?, ?, ?, ?)
             """,
             (user_id, clean_name[:60], clean_email, pw_hash, role, verified, now),
+            commit=True,
         )
-        self._conn.commit()
         return {
             "user_id": user_id,
             "name": clean_name[:60],
@@ -224,24 +219,21 @@ class UserStore:
             clean_email = validate_email(email)
         except ValueError:
             return None
-        row = self._conn.execute(
-            "SELECT user_id FROM users WHERE email = ?", (clean_email,)
-        ).fetchone()
-        if not row:
+        if not self.db.fetchone("SELECT user_id FROM users WHERE email = ?", (clean_email,)):
             return None
 
         code = f"{secrets.randbelow(900000) + 100000}"
         code_hash = hashlib.sha256(code.encode("utf-8")).hexdigest()
         expires_at = int(time.time()) + ttl_seconds
-        self._conn.execute(
+        self.db.execute(
             """
             INSERT INTO email_verifications (email, code_hash, expires_at)
             VALUES (?, ?, ?)
             ON CONFLICT(email) DO UPDATE SET code_hash = excluded.code_hash, expires_at = excluded.expires_at
             """,
             (clean_email, code_hash, expires_at),
+            commit=True,
         )
-        self._conn.commit()
         return code
 
     def verify_email_code(self, email: str, code: str) -> bool:
@@ -251,31 +243,29 @@ class UserStore:
         except ValueError:
             return False
         code_hash = hashlib.sha256(code.strip().encode("utf-8")).hexdigest()
-        row = self._conn.execute(
+        row = self.db.fetchone(
             "SELECT code_hash, expires_at FROM email_verifications WHERE email = ?",
             (clean_email,),
-        ).fetchone()
+        )
         if not row or int(row["expires_at"]) <= int(time.time()):
             return False
         if not hmac.compare_digest(row["code_hash"], code_hash):
             return False
 
-        self._conn.execute("UPDATE users SET email_verified = 1 WHERE email = ?", (clean_email,))
-        self._conn.execute("DELETE FROM email_verifications WHERE email = ?", (clean_email,))
-        self._conn.commit()
+        self.db.execute("UPDATE users SET email_verified = 1 WHERE email = ?", (clean_email,), commit=True)
+        self.db.execute("DELETE FROM email_verifications WHERE email = ?", (clean_email,), commit=True)
         return True
 
     def upsert_oauth_user(self, name: str, email: str) -> dict:
         """Find or create a verified user account via Google OAuth."""
         clean_email = validate_email(email)
         clean_name = (name or clean_email.split("@")[0]).strip()[:60]
-        row = self._conn.execute(
+        row = self.db.fetchone(
             "SELECT user_id, name, email, role, created_at FROM users WHERE email = ?",
             (clean_email,),
-        ).fetchone()
+        )
         if row:
-            self._conn.execute("UPDATE users SET email_verified = 1 WHERE user_id = ?", (row["user_id"],))
-            self._conn.commit()
+            self.db.execute("UPDATE users SET email_verified = 1 WHERE user_id = ?", (row["user_id"],), commit=True)
             return {
                 "user_id": row["user_id"],
                 "name": row["name"],
@@ -289,14 +279,14 @@ class UserStore:
         now = datetime.now(timezone.utc).isoformat()
         role = "admin" if (self.admin_email and clean_email == self.admin_email) else "user"
         unusable_pw = hash_password(secrets.token_urlsafe(32))
-        self._conn.execute(
+        self.db.execute(
             """
             INSERT INTO users (user_id, name, email, password_hash, role, email_verified, created_at)
             VALUES (?, ?, ?, ?, ?, 1, ?)
             """,
             (user_id, clean_name, clean_email, unusable_pw, role, now),
+            commit=True,
         )
-        self._conn.commit()
         return {
             "user_id": user_id,
             "name": clean_name,
@@ -313,11 +303,11 @@ class UserStore:
         except ValueError:
             return None
 
-        row = self._conn.execute(
+        row = self.db.fetchone(
             "SELECT user_id, name, email, password_hash, role, email_verified, created_at "
             "FROM users WHERE email = ?",
             (clean_email,),
-        ).fetchone()
+        )
         if not row or not verify_password(password, row["password_hash"]):
             return None
         if self.require_email_verification and not row["email_verified"]:
@@ -334,36 +324,31 @@ class UserStore:
 
     def get_user_by_id(self, user_id: str) -> dict | None:
         """Look up a public user profile by user_id."""
-        row = self._conn.execute(
+        row = self.db.fetchone(
             "SELECT user_id, name, email, role, email_verified, created_at FROM users WHERE user_id = ?",
             (user_id,),
-        ).fetchone()
+        )
         if not row:
             return None
-        d = dict(row)
-        d["email_verified"] = bool(d["email_verified"])
-        return d
+        row["email_verified"] = bool(row["email_verified"])
+        return row
 
     def list_users(self) -> list[dict]:
         """Return all registered user profiles (without password hashes)."""
-        rows = self._conn.execute(
+        rows = self.db.fetchall(
             "SELECT user_id, name, email, role, email_verified, created_at FROM users ORDER BY created_at DESC"
-        ).fetchall()
-        out = []
+        )
         for r in rows:
-            d = dict(r)
-            d["email_verified"] = bool(d["email_verified"])
-            out.append(d)
-        return out
+            r["email_verified"] = bool(r["email_verified"])
+        return rows
 
     def set_role(self, user_id: str, role: str) -> bool:
         """Update a user's role ('user' or 'admin')."""
         clean_role = role.strip().lower()
         if clean_role not in {"user", "admin"}:
             raise ValueError("Role must be 'user' or 'admin'.")
-        cur = self._conn.execute("UPDATE users SET role = ? WHERE user_id = ?", (clean_role, user_id))
-        self._conn.commit()
-        return cur.rowcount > 0
+        rc = self.db.execute("UPDATE users SET role = ? WHERE user_id = ?", (clean_role, user_id), commit=True)
+        return rc > 0
 
     def create_password_reset(self, email: str, ttl_seconds: int = 900) -> str | None:
         """Generate a short-lived password reset token if the email exists."""
@@ -372,44 +357,41 @@ class UserStore:
         except ValueError:
             return None
 
-        row = self._conn.execute(
-            "SELECT user_id FROM users WHERE email = ?", (clean_email,)
-        ).fetchone()
+        row = self.db.fetchone("SELECT user_id FROM users WHERE email = ?", (clean_email,))
         if not row:
             return None
 
         raw_token = secrets.token_urlsafe(24)
         token_hash = hashlib.sha256(raw_token.encode("utf-8")).hexdigest()
         expires_at = int(time.time()) + ttl_seconds
-        self._conn.execute("DELETE FROM password_resets WHERE user_id = ?", (row["user_id"],))
-        self._conn.execute(
+        self.db.execute("DELETE FROM password_resets WHERE user_id = ?", (row["user_id"],), commit=True)
+        self.db.execute(
             "INSERT INTO password_resets (token_hash, user_id, expires_at) VALUES (?, ?, ?)",
             (token_hash, row["user_id"], expires_at),
+            commit=True,
         )
-        self._conn.commit()
         return raw_token
 
     def reset_password(self, raw_token: str, new_password: str) -> bool:
         """Validate a reset token and update the user's password hash."""
         validate_password_strength(new_password)
         token_hash = hashlib.sha256(raw_token.strip().encode("utf-8")).hexdigest()
-        row = self._conn.execute(
+        row = self.db.fetchone(
             "SELECT user_id, expires_at FROM password_resets WHERE token_hash = ?",
             (token_hash,),
-        ).fetchone()
+        )
         if not row or int(row["expires_at"]) <= int(time.time()):
-            self._conn.execute("DELETE FROM password_resets WHERE token_hash = ?", (token_hash,))
-            self._conn.commit()
+            self.db.execute("DELETE FROM password_resets WHERE token_hash = ?", (token_hash,), commit=True)
             return False
 
         pw_hash = hash_password(new_password)
-        self._conn.execute(
+        self.db.execute(
             "UPDATE users SET password_hash = ? WHERE user_id = ?",
             (pw_hash, row["user_id"]),
+            commit=True,
         )
-        self._conn.execute("DELETE FROM password_resets WHERE user_id = ?", (row["user_id"],))
-        self._conn.commit()
+        self.db.execute("DELETE FROM password_resets WHERE user_id = ?", (row["user_id"],), commit=True)
         return True
 
     def close(self) -> None:
-        self._conn.close()
+        self.db.close()

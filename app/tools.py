@@ -21,6 +21,7 @@ from app.config import NOTES_DIR
 active_user_id: contextvars.ContextVar[str] = contextvars.ContextVar("active_user_id", default="shared")
 active_doc_store: contextvars.ContextVar[Any] = contextvars.ContextVar("active_doc_store", default=None)
 active_memory_store: contextvars.ContextVar[Any] = contextvars.ContextVar("active_memory_store", default=None)
+active_note_store: contextvars.ContextVar[Any] = contextvars.ContextVar("active_note_store", default=None)
 
 _SAFE_OPS = {
     ast.Add: operator.add,
@@ -100,6 +101,13 @@ def calculate(expression: str) -> str:
 def save_note(title: str, content: str) -> str:
     """Save a private project note by title for the current user."""
     try:
+        slug = re.sub(r"[^a-zA-Z0-9_-]+", "_", title.strip()).strip("_").lower()
+        if not slug:
+            raise ValueError("Note title must contain letters or numbers.")
+        store = active_note_store.get()
+        if store is not None:
+            store.save_note(active_user_id.get() or "shared", slug, content.strip())
+            return f"Saved note '{slug}'."
         path = _note_path(title)
         path.write_text(content.strip(), encoding="utf-8")
         return f"Saved note '{path.stem}'."
@@ -111,6 +119,13 @@ def save_note(title: str, content: str) -> str:
 def read_note(title: str) -> str:
     """Read a previously saved private project note by title."""
     try:
+        slug = re.sub(r"[^a-zA-Z0-9_-]+", "_", title.strip()).strip("_").lower()
+        if not slug:
+            raise ValueError("Note title must contain letters or numbers.")
+        store = active_note_store.get()
+        if store is not None:
+            text = store.read_note(active_user_id.get() or "shared", slug)
+            return text if text is not None else f"No note found with title '{slug}'."
         path = _note_path(title)
         if not path.exists():
             return f"No note found with title '{path.stem}'."
@@ -122,6 +137,10 @@ def read_note(title: str) -> str:
 @tool
 def list_notes() -> str:
     """List all saved project note titles for the current user."""
+    store = active_note_store.get()
+    if store is not None:
+        titles = store.list_notes(active_user_id.get() or "shared")
+        return ", ".join(titles) if titles else "No notes saved yet."
     titles = sorted(p.stem for p in _user_notes_dir().glob("*.txt"))
     return ", ".join(titles) if titles else "No notes saved yet."
 

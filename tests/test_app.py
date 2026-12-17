@@ -11,6 +11,8 @@ from app.agent import ProjectAgent
 from app.auth import UserStore
 from app.billing import BillingStore
 from app.config import Settings
+from app.db import normalize_postgres_url
+from app.memory import NoteStore, export_json_backup
 from app.ratelimit import SlidingWindowLimiter
 from app.server import create_app
 from app.tools import (
@@ -370,12 +372,12 @@ def test_surya_models_quota_restriction_and_razorpay_upgrade(tmp_path: Path, mon
 
         # Test Razorpay Webhook upgrading to Surya Ultra
         me = client.get("/api/auth/me").json()["user"]
-        billing._conn.execute(
+        billing.db.execute(
             "INSERT INTO payment_orders (order_id, user_id, plan_id, amount_paise, currency, mode, status, created_at) "
             "VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
             ("order_rzp_ultra_002", me["user_id"], "surya-ultra", 79900, "INR", "razorpay", "created", "2026-12-17T00:00:00+00:00"),
+            commit=True,
         )
-        billing._conn.commit()
 
         wh_payload = json.dumps(
             {
@@ -400,11 +402,11 @@ def test_surya_models_quota_restriction_and_razorpay_upgrade(tmp_path: Path, mon
         assert client.get("/api/billing/plans").json()["subscription"]["plan_id"] == "surya-ultra"
 
         # Verify expired subscription automatically locks paid model again
-        billing._conn.execute(
+        billing.db.execute(
             "UPDATE user_subscriptions SET expires_at = ? WHERE user_id = ?",
             ("2020-01-01T00:00:00+00:00", me["user_id"]),
+            commit=True,
         )
-        billing._conn.commit()
         expired_check = client.post("/api/chat", json={"message": "Expired?", "model_id": "surya-ultra"})
         assert expired_check.status_code == 402
         assert expired_check.json()["code"] == "MODEL_LOCKED"
@@ -673,12 +675,12 @@ def test_admin_dashboard_docx_rag_policies_and_order_sync(tmp_path: Path, monkey
                 "razorpay_key_secret": "rzp_test_secret_abc",
             }
         )
-        billing._conn.execute(
+        billing.db.execute(
             "INSERT INTO payment_orders (order_id, user_id, plan_id, amount_paise, currency, mode, status, created_at) "
             "VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
             ("order_sync_001", reg_me["user_id"], "surya-core", 29900, "INR", "razorpay", "created", "2026-12-17T00:00:00+00:00"),
+            commit=True,
         )
-        billing._conn.commit()
 
         class _MockPaymentsResp:
             def raise_for_status(self):
@@ -728,3 +730,19 @@ def test_admin_dashboard_docx_rag_policies_and_order_sync(tmp_path: Path, monkey
     billing.close()
     users.close()
     agent.close()
+
+
+def test_db_notes_isolation_and_postgres_url_helper(tmp_path: Path) -> None:
+    assert normalize_postgres_url("postgres://u:p@h/db") == "postgresql://u:p@h/db"
+
+    notes = NoteStore(tmp_path / "notes.db")
+    notes.save_note("u1", "todo", "Deploy Postgres")
+    assert notes.read_note("u1", "todo") == "Deploy Postgres"
+    assert notes.read_note("u2", "todo") is None
+    assert notes.list_notes("u1") == ["todo"]
+    assert notes.list_notes("u2") == []
+
+    snap = export_json_backup(notes.db, tmp_path / "backups")
+    assert snap.exists()
+    assert "Deploy Postgres" in snap.read_text(encoding="utf-8")
+    notes.close()

@@ -72,6 +72,7 @@ class Settings:
     google_client_secret: str = ""
     google_redirect_uri: str = ""
     require_email_verification: bool = False
+    database_url: str = ""
     max_recent_messages: int = 24
 
 
@@ -149,6 +150,7 @@ def load_settings() -> Settings:
             "http://127.0.0.1:8000/api/auth/google/callback",
         ).strip(),
         require_email_verification=require_verify,
+        database_url=os.getenv("DATABASE_URL", "").strip(),
     )
 
 
