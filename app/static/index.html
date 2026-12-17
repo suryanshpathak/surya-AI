@@ -1,0 +1,2393 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Surya AI</title>
+  <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Ccircle cx='32' cy='32' r='28' fill='%230e1117' stroke='%2360a5fa' stroke-width='4'/%3E%3Ctext x='32' y='42' font-family='Arial' font-size='30' font-weight='bold' text-anchor='middle' fill='%23fbbf24'%3ES%3C/text%3E%3C/svg%3E" />
+  <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.css" crossorigin="anonymous" />
+  <script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.js" crossorigin="anonymous"></script>
+  <script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/contrib/auto-render.min.js" crossorigin="anonymous"></script>
+  <style>
+    :root {
+      --bg: #0e1117;
+      --sidebar: #131720;
+      --surface: #1b212e;
+      --surface-2: #242c3d;
+      --border: #2a3346;
+      --text: #eef2f7;
+      --muted: #94a3b8;
+      --accent-1: #60a5fa;
+      --accent-2: #a78bfa;
+      --accent-3: #f59e0b;
+      --danger: #f87171;
+      --success: #34d399;
+    }
+    * { box-sizing: border-box; }
+    html, body { height: 100%; margin: 0; }
+    body {
+      font-family: "Inter", system-ui, -apple-system, Segoe UI, Roboto, sans-serif;
+      background: var(--bg);
+      color: var(--text);
+      overflow: hidden;
+    }
+    .hidden { display: none !important; }
+
+    .spark-grad {
+      background: linear-gradient(135deg, var(--accent-3), var(--accent-1), var(--accent-2));
+      -webkit-background-clip: text;
+      -webkit-text-fill-color: transparent;
+    }
+    .ai-badge {
+      width: 30px;
+      height: 30px;
+      border-radius: 50%;
+      background: var(--surface-2);
+      border: 1px solid var(--border);
+      color: var(--text);
+      font-size: 0.78rem;
+      font-weight: 700;
+      display: grid;
+      place-items: center;
+      flex-shrink: 0;
+    }
+
+    /* ================= AUTH SCREEN ================= */
+    #auth-view {
+      height: 100vh;
+      display: grid;
+      place-items: center;
+      padding: 20px;
+      background:
+        radial-gradient(600px circle at 20% 15%, rgba(96, 165, 250, 0.12), transparent 60%),
+        radial-gradient(500px circle at 80% 85%, rgba(245, 158, 11, 0.10), transparent 60%),
+        var(--bg);
+    }
+    .auth-card {
+      width: 100%;
+      max-width: 430px;
+      background: var(--sidebar);
+      border: 1px solid var(--border);
+      border-radius: 20px;
+      padding: 28px;
+      box-shadow: 0 24px 60px rgba(0, 0, 0, 0.45);
+    }
+    .auth-brand h1 { margin: 0 0 6px; font-size: 1.5rem; font-weight: 700; }
+    .auth-subtitle { margin: 0 0 18px; font-size: 0.9rem; color: var(--muted); }
+    .auth-tabs {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      background: var(--bg);
+      padding: 4px;
+      border-radius: 12px;
+      border: 1px solid var(--border);
+      margin-bottom: 16px;
+    }
+    .auth-tab {
+      background: transparent;
+      border: none;
+      color: var(--muted);
+      padding: 9px;
+      border-radius: 9px;
+      font-weight: 600;
+      font-size: 0.9rem;
+      cursor: pointer;
+    }
+    .auth-tab.active { background: var(--surface-2); color: var(--text); }
+    .field { margin-bottom: 13px; }
+    .field label { display: block; font-size: 0.82rem; color: var(--muted); margin-bottom: 6px; }
+    .input-wrap { position: relative; display: flex; align-items: center; }
+    .field input {
+      width: 100%;
+      background: var(--bg);
+      color: var(--text);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 10px 12px;
+      font-size: 0.92rem;
+      outline: none;
+    }
+    .field input:focus { border-color: var(--accent-1); }
+    .pw-toggle {
+      position: absolute;
+      right: 10px;
+      background: transparent;
+      border: none;
+      color: var(--muted);
+      cursor: pointer;
+      font-size: 0.78rem;
+    }
+    .hint { font-size: 0.76rem; color: var(--muted); margin-top: 5px; }
+    .alert { padding: 10px 12px; border-radius: 10px; font-size: 0.85rem; margin-bottom: 14px; line-height: 1.4; }
+    .alert.error { background: rgba(248, 113, 113, 0.12); border: 1px solid rgba(248, 113, 113, 0.35); color: #fecaca; }
+    .alert.success { background: rgba(52, 211, 153, 0.12); border: 1px solid rgba(52, 211, 153, 0.35); color: #a7f3d0; }
+    .btn-primary {
+      width: 100%;
+      padding: 11px 14px;
+      border: none;
+      border-radius: 10px;
+      font-size: 0.94rem;
+      font-weight: 600;
+      cursor: pointer;
+      color: #0b1120;
+      background: linear-gradient(135deg, #93c5fd, #c4b5fd);
+    }
+    .btn-primary:hover { filter: brightness(1.06); }
+    .btn-primary:disabled { opacity: 0.6; cursor: not-allowed; }
+    .link-btn {
+      background: transparent;
+      border: none;
+      color: var(--accent-1);
+      font-size: 0.82rem;
+      cursor: pointer;
+      padding: 8px 0 0;
+      display: inline-block;
+    }
+
+    /* ================= CHAT APP VIEW ================= */
+    #app-view { display: flex; height: 100vh; width: 100%; }
+    aside {
+      width: 285px;
+      background: var(--sidebar);
+      border-right: 1px solid var(--border);
+      display: flex;
+      flex-direction: column;
+      padding: 14px;
+      gap: 10px;
+      transition: transform 0.2s ease;
+    }
+    .sidebar-top { display: flex; align-items: center; justify-content: space-between; padding: 2px 4px 4px; }
+    .brand-row { font-weight: 700; font-size: 1.1rem; }
+    .new-chat-btn {
+      display: flex;
+      align-items: center;
+      gap: 9px;
+      width: 100%;
+      padding: 10px 14px;
+      border-radius: 999px;
+      background: var(--surface);
+      border: 1px solid var(--border);
+      color: var(--text);
+      font-size: 0.9rem;
+      font-weight: 500;
+      cursor: pointer;
+    }
+    .new-chat-btn:hover { background: var(--surface-2); }
+    .search-input {
+      width: 100%;
+      background: var(--bg);
+      border: 1px solid var(--border);
+      color: var(--text);
+      border-radius: 10px;
+      padding: 8px 11px;
+      font-size: 0.84rem;
+      outline: none;
+    }
+    .search-input:focus { border-color: var(--accent-1); }
+    .section-label { font-size: 0.72rem; text-transform: uppercase; letter-spacing: 0.06em; color: var(--muted); padding: 2px 6px 0; }
+    .sessions { flex: 1; overflow-y: auto; display: flex; flex-direction: column; gap: 3px; }
+    .session-item {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 4px;
+      padding: 8px 10px;
+      border-radius: 10px;
+      cursor: pointer;
+      font-size: 0.85rem;
+      color: #cbd5e1;
+    }
+    .session-item:hover { background: var(--surface); }
+    .session-item.active { background: var(--surface-2); color: var(--text); font-weight: 500; }
+    .session-title { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; flex: 1; }
+    .session-actions { display: flex; gap: 2px; opacity: 0; }
+    .session-item:hover .session-actions, .session-item.active .session-actions { opacity: 1; }
+    .icon-sm {
+      background: transparent;
+      border: none;
+      color: var(--muted);
+      cursor: pointer;
+      padding: 2px 5px;
+      border-radius: 5px;
+      font-size: 0.78rem;
+    }
+    .icon-sm:hover { color: var(--text); background: rgba(148, 163, 184, 0.14); }
+    .icon-sm.danger:hover { color: var(--danger); }
+
+    .workspace-tools {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 6px;
+      padding-top: 6px;
+      border-top: 1px solid var(--border);
+    }
+    .tool-nav-btn {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      color: var(--text);
+      border-radius: 9px;
+      padding: 8px 6px;
+      font-size: 0.78rem;
+      cursor: pointer;
+      text-align: center;
+    }
+    .tool-nav-btn:hover { background: var(--surface-2); }
+
+    .user-footer { border-top: 1px solid var(--border); padding-top: 10px; display: flex; align-items: center; gap: 10px; }
+    .avatar {
+      width: 34px;
+      height: 34px;
+      border-radius: 50%;
+      background: linear-gradient(135deg, var(--accent-1), var(--accent-2));
+      color: #0b1120;
+      font-weight: 700;
+      font-size: 0.85rem;
+      display: grid;
+      place-items: center;
+      flex-shrink: 0;
+    }
+    .user-meta { flex: 1; min-width: 0; }
+    .user-name { font-size: 0.85rem; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+    .user-email { font-size: 0.73rem; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+    .logout-btn {
+      background: transparent;
+      border: 1px solid var(--border);
+      color: var(--muted);
+      border-radius: 8px;
+      padding: 6px 9px;
+      font-size: 0.76rem;
+      cursor: pointer;
+    }
+    .logout-btn:hover { color: var(--text); background: var(--surface); }
+
+    /* Main */
+    main { flex: 1; display: flex; flex-direction: column; min-width: 0; background: var(--bg); }
+    header {
+      height: 58px;
+      padding: 0 20px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      border-bottom: 1px solid rgba(42, 51, 70, 0.55);
+    }
+    .header-left { display: flex; align-items: center; gap: 10px; }
+    .header-right { display: flex; align-items: center; gap: 8px; flex: 1; justify-content: flex-end; }
+    .menu-btn {
+      display: none;
+      background: var(--surface);
+      border: 1px solid var(--border);
+      color: var(--text);
+      border-radius: 8px;
+      padding: 6px 10px;
+      cursor: pointer;
+    }
+    .header-btn {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      color: var(--muted);
+      border-radius: 999px;
+      padding: 6px 12px;
+      font-size: 0.78rem;
+      cursor: pointer;
+      white-space: nowrap;
+    }
+    .header-btn:hover { color: var(--text); background: var(--surface-2); }
+    .topic-box {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 999px;
+      padding: 5px 12px;
+      max-width: 300px;
+      width: 100%;
+    }
+    .topic-box span { font-size: 0.76rem; color: var(--muted); white-space: nowrap; }
+    .topic-box input { border: none; background: transparent; color: var(--text); outline: none; font-size: 0.84rem; width: 100%; }
+
+    #chat-scroll { flex: 1; overflow-y: auto; padding: 24px 20px 12px; }
+    .chat-container { max-width: 820px; margin: 0 auto; display: flex; flex-direction: column; gap: 20px; min-height: 100%; }
+
+    /* Welcome */
+    .welcome { margin: auto 0; padding: 20px 0; }
+    .welcome h2 { margin: 0 0 8px; font-size: clamp(1.8rem, 3.2vw, 2.5rem); font-weight: 600; letter-spacing: -0.02em; }
+    .welcome p { margin: 0 0 24px; font-size: 1.12rem; color: var(--muted); }
+    .suggestions { display: grid; grid-template-columns: repeat(auto-fit, minmax(175px, 1fr)); gap: 12px; }
+    .suggestion-card {
+      text-align: left;
+      background: var(--sidebar);
+      border: 1px solid var(--border);
+      border-radius: 14px;
+      padding: 14px;
+      color: var(--text);
+      cursor: pointer;
+    }
+    .suggestion-card:hover { background: var(--surface); border-color: #475569; }
+    .suggestion-card strong { display: block; font-size: 0.88rem; margin-bottom: 5px; color: var(--accent-1); }
+    .suggestion-card span { font-size: 0.81rem; color: var(--muted); line-height: 1.4; display: block; }
+
+    /* Messages */
+    .turn { display: flex; flex-direction: column; gap: 6px; }
+    .turn.user { align-items: flex-end; }
+    .user-bubble {
+      max-width: 76%;
+      background: var(--surface-2);
+      border: 1px solid var(--border);
+      padding: 12px 16px;
+      border-radius: 18px 18px 4px 18px;
+      line-height: 1.55;
+      white-space: pre-wrap;
+      word-break: break-word;
+    }
+    .msg-actions { display: flex; gap: 6px; align-items: center; }
+    .msg-action-btn {
+      background: transparent;
+      border: 1px solid transparent;
+      color: var(--muted);
+      font-size: 0.74rem;
+      padding: 3px 7px;
+      border-radius: 6px;
+      cursor: pointer;
+    }
+    .msg-action-btn:hover { color: var(--text); background: var(--surface); border-color: var(--border); }
+
+    .ai-row { display: flex; align-items: flex-start; gap: 14px; width: 100%; }
+    .ai-body-wrap { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 6px; }
+    .status-pill {
+      display: inline-block;
+      font-size: 0.75rem;
+      color: var(--accent-1);
+      background: rgba(96, 165, 250, 0.1);
+      border: 1px solid rgba(96, 165, 250, 0.25);
+      padding: 3px 9px;
+      border-radius: 999px;
+      align-self: flex-start;
+    }
+    .ai-content { line-height: 1.65; font-size: 0.96rem; color: #e2e8f0; }
+    .ai-content p { margin: 0 0 10px; }
+    .ai-content p:last-child { margin-bottom: 0; }
+    .ai-content ul, .ai-content ol { margin: 6px 0 10px 22px; padding: 0; }
+    .ai-content li { margin-bottom: 4px; }
+    .ai-content blockquote {
+      margin: 8px 0;
+      padding: 6px 12px;
+      border-left: 3px solid var(--accent-1);
+      background: var(--sidebar);
+      color: #cbd5e1;
+      border-radius: 0 8px 8px 0;
+    }
+    .ai-content a { color: var(--accent-1); text-decoration: underline; }
+    .ai-content table { width: 100%; border-collapse: collapse; margin: 10px 0; font-size: 0.88rem; }
+    .ai-content th, .ai-content td { border: 1px solid var(--border); padding: 7px 10px; text-align: left; }
+    .ai-content th { background: var(--surface); }
+    .ai-content code {
+      background: var(--surface);
+      padding: 2px 6px;
+      border-radius: 5px;
+      font-family: ui-monospace, SFMono-Regular, Consolas, monospace;
+      font-size: 0.87em;
+    }
+    .code-wrap { background: #090d14; border: 1px solid var(--border); border-radius: 10px; margin: 10px 0; overflow: hidden; }
+    .code-head {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      padding: 6px 12px;
+      background: var(--sidebar);
+      border-bottom: 1px solid var(--border);
+      font-size: 0.76rem;
+      color: var(--muted);
+    }
+    .copy-code-btn {
+      background: transparent;
+      border: 1px solid var(--border);
+      color: var(--muted);
+      border-radius: 6px;
+      padding: 2px 8px;
+      font-size: 0.74rem;
+      cursor: pointer;
+    }
+    .copy-code-btn:hover { color: var(--text); }
+    .code-wrap pre { margin: 0; padding: 12px; overflow-x: auto; font-family: ui-monospace, SFMono-Regular, Consolas, monospace; font-size: 0.86rem; line-height: 1.5; }
+    .code-wrap pre code { background: transparent; padding: 0; }
+
+    .typing { display: inline-flex; gap: 5px; align-items: center; padding: 8px 0; }
+    .typing span { width: 7px; height: 7px; border-radius: 50%; background: var(--accent-1); animation: bounce 1.2s infinite ease-in-out; }
+    .typing span:nth-child(2) { animation-delay: 0.15s; }
+    .typing span:nth-child(3) { animation-delay: 0.3s; }
+    @keyframes bounce { 0%, 80%, 100% { opacity: 0.3; transform: translateY(0); } 40% { opacity: 1; transform: translateY(-4px); } }
+
+    /* Composer */
+    .composer-wrap { padding: 8px 20px 16px; }
+    .composer-box {
+      max-width: 820px;
+      margin: 0 auto;
+      background: var(--sidebar);
+      border: 1px solid var(--border);
+      border-radius: 20px;
+      padding: 10px 12px 10px 14px;
+      box-shadow: 0 8px 24px rgba(0, 0, 0, 0.28);
+    }
+    .composer-box:focus-within { border-color: #475569; }
+    .attachments-preview { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 8px; }
+    .attach-chip {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 4px 9px;
+      font-size: 0.78rem;
+    }
+    .attach-chip img { width: 22px; height: 22px; object-fit: cover; border-radius: 4px; }
+    .composer-row { display: flex; align-items: flex-end; gap: 8px; }
+    .composer-btn {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      color: var(--muted);
+      border-radius: 10px;
+      padding: 7px 9px;
+      font-size: 0.78rem;
+      cursor: pointer;
+      white-space: nowrap;
+    }
+    .composer-btn:hover { color: var(--text); background: var(--surface-2); }
+    .composer-btn.recording { color: #fecaca; border-color: var(--danger); background: rgba(248, 113, 113, 0.15); }
+    .composer-row textarea {
+      flex: 1;
+      background: transparent;
+      border: none;
+      outline: none;
+      color: var(--text);
+      font-family: inherit;
+      font-size: 0.96rem;
+      resize: none;
+      min-height: 26px;
+      max-height: 160px;
+      line-height: 1.45;
+      padding: 4px 6px;
+    }
+    .send-btn {
+      width: 38px;
+      height: 38px;
+      border-radius: 50%;
+      border: none;
+      background: linear-gradient(135deg, #93c5fd, #c4b5fd);
+      color: #0b1120;
+      font-weight: 700;
+      cursor: pointer;
+      display: grid;
+      place-items: center;
+      flex-shrink: 0;
+    }
+    .stop-btn {
+      border-radius: 999px;
+      border: 1px solid var(--danger);
+      background: rgba(248, 113, 113, 0.16);
+      color: #fecaca;
+      padding: 8px 13px;
+      font-size: 0.8rem;
+      font-weight: 600;
+      cursor: pointer;
+    }
+    .disclaimer { max-width: 820px; margin: 7px auto 0; text-align: center; font-size: 0.73rem; color: var(--muted); }
+
+    /* Modal */
+    .modal-backdrop {
+      position: fixed;
+      inset: 0;
+      background: rgba(0, 0, 0, 0.65);
+      display: grid;
+      place-items: center;
+      z-index: 50;
+      padding: 16px;
+    }
+    .modal {
+      width: 100%;
+      max-width: 520px;
+      background: var(--sidebar);
+      border: 1px solid var(--border);
+      border-radius: 16px;
+      padding: 20px;
+      max-height: 82vh;
+      display: flex;
+      flex-direction: column;
+      gap: 14px;
+    }
+    .modal-head { display: flex; justify-content: space-between; align-items: center; }
+    .modal-head h3 { margin: 0; font-size: 1.05rem; }
+    .modal-list { overflow-y: auto; display: flex; flex-direction: column; gap: 8px; max-height: 320px; }
+    .modal-row {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 10px;
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 9px 12px;
+      font-size: 0.85rem;
+    }
+    .stat-grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; }
+    .stat-card { background: var(--surface); border: 1px solid var(--border); border-radius: 10px; padding: 10px; text-align: center; }
+    .stat-card strong { display: block; font-size: 1.1rem; color: var(--accent-1); }
+    .stat-card span { font-size: 0.74rem; color: var(--muted); }
+    .model-select {
+      background: var(--surface);
+      color: var(--text);
+      border: 1px solid var(--border);
+      border-radius: 999px;
+      padding: 6px 12px;
+      font-size: 0.84rem;
+      font-weight: 600;
+      outline: none;
+      cursor: pointer;
+    }
+    .plan-banner {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 9px 11px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      font-size: 0.78rem;
+    }
+    .plan-banner strong { display: block; color: var(--text); font-size: 0.82rem; }
+    .plan-banner span { color: var(--muted); }
+    .upgrade-pill-btn {
+      background: linear-gradient(135deg, #fbbf24, #60a5fa);
+      color: #0b1120;
+      border: none;
+      border-radius: 999px;
+      padding: 6px 11px;
+      font-size: 0.76rem;
+      font-weight: 700;
+      cursor: pointer;
+      white-space: nowrap;
+    }
+    .plans-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 10px; }
+    .plan-card {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      padding: 13px;
+      display: flex;
+      flex-direction: column;
+      justify-content: space-between;
+      gap: 10px;
+    }
+    .plan-card.highlight { border-color: var(--accent-1); box-shadow: 0 0 0 1px rgba(96, 165, 250, 0.35); }
+    .plan-card h4 { margin: 0; font-size: 0.96rem; }
+    .plan-price { font-size: 1.2rem; font-weight: 700; color: var(--accent-1); }
+    .plan-desc { font-size: 0.78rem; color: var(--muted); line-height: 1.45; }
+
+    /* ================= 3D BACKGROUND, GLASSMORPHISM & ANIMATIONS ================= */
+    #surya-3d-canvas {
+      position: fixed;
+      inset: 0;
+      width: 100%;
+      height: 100%;
+      z-index: 0;
+      pointer-events: none;
+      opacity: 0.72;
+    }
+    #auth-view, #app-view { position: relative; z-index: 1; }
+
+    /* 3D Surya Solar Core Orb */
+    .surya-orb-3d {
+      width: 54px;
+      height: 54px;
+      position: relative;
+      transform-style: preserve-3d;
+      perspective: 600px;
+      flex-shrink: 0;
+    }
+    .surya-orb-3d.sm { width: 32px; height: 32px; }
+    .orb-core {
+      position: absolute;
+      inset: 24%;
+      border-radius: 50%;
+      background: radial-gradient(circle at 32% 30%, #fde68a, #60a5fa 55%, #7c3aed 100%);
+      box-shadow: 0 0 22px rgba(96, 165, 250, 0.7), 0 0 42px rgba(245, 158, 11, 0.35);
+      animation: corePulse 3.6s ease-in-out infinite;
+    }
+    .orb-ring {
+      position: absolute;
+      inset: 0;
+      border-radius: 50%;
+      border: 1.5px solid rgba(96, 165, 250, 0.55);
+      transform-style: preserve-3d;
+    }
+    .orb-ring.r1 { border-color: rgba(245, 158, 11, 0.65); animation: orbit1 7s linear infinite; }
+    .orb-ring.r2 { border-color: rgba(96, 165, 250, 0.6); animation: orbit2 9.5s linear infinite; }
+    .orb-ring.r3 { border-color: rgba(167, 139, 250, 0.55); animation: orbit3 12s linear infinite; }
+
+    @keyframes orbit1 {
+      0% { transform: rotateX(68deg) rotateY(15deg) rotateZ(0deg); }
+      100% { transform: rotateX(68deg) rotateY(15deg) rotateZ(360deg); }
+    }
+    @keyframes orbit2 {
+      0% { transform: rotateX(62deg) rotateY(-45deg) rotateZ(0deg); }
+      100% { transform: rotateX(62deg) rotateY(-45deg) rotateZ(-360deg); }
+    }
+    @keyframes orbit3 {
+      0% { transform: rotateX(-55deg) rotateY(35deg) rotateZ(0deg); }
+      100% { transform: rotateX(-55deg) rotateY(35deg) rotateZ(360deg); }
+    }
+    @keyframes corePulse {
+      0%, 100% { transform: scale(1); filter: brightness(1); }
+      50% { transform: scale(1.09); filter: brightness(1.18); }
+    }
+    @keyframes msgIn3D {
+      from { opacity: 0; transform: perspective(900px) translateY(14px) rotateX(-8deg) scale(0.98); }
+      to { opacity: 1; transform: perspective(900px) translateY(0) rotateX(0deg) scale(1); }
+    }
+    @keyframes modalPop3D {
+      from { opacity: 0; transform: perspective(1000px) translateY(16px) rotateX(8deg) scale(0.94); }
+      to { opacity: 1; transform: perspective(1000px) translateY(0) rotateX(0deg) scale(1); }
+    }
+    @keyframes cardEnter3D {
+      from { opacity: 0; transform: perspective(900px) translateY(20px) rotateX(-10deg); }
+      to { opacity: 1; transform: perspective(900px) translateY(0) rotateX(0deg); }
+    }
+
+    /* Glass & 3D Elevation */
+    .auth-card {
+      background: rgba(19, 23, 32, 0.78) !important;
+      backdrop-filter: blur(22px);
+      -webkit-backdrop-filter: blur(22px);
+      border: 1px solid rgba(148, 163, 184, 0.22) !important;
+      box-shadow: 0 30px 80px rgba(0, 0, 0, 0.6), inset 0 1px 0 rgba(255, 255, 255, 0.08) !important;
+      transform-style: preserve-3d;
+      transition: transform 0.18s ease-out, box-shadow 0.25s ease;
+    }
+    aside {
+      background: rgba(19, 23, 32, 0.84) !important;
+      backdrop-filter: blur(18px);
+      -webkit-backdrop-filter: blur(18px);
+    }
+    main { background: rgba(14, 17, 23, 0.62) !important; }
+    header {
+      background: rgba(14, 17, 23, 0.72);
+      backdrop-filter: blur(14px);
+      -webkit-backdrop-filter: blur(14px);
+    }
+    .composer-box {
+      background: rgba(19, 23, 32, 0.86) !important;
+      backdrop-filter: blur(18px);
+      -webkit-backdrop-filter: blur(18px);
+      border: 1px solid rgba(148, 163, 184, 0.22) !important;
+      transition: transform 0.2s ease, border-color 0.2s ease, box-shadow 0.2s ease;
+    }
+    .composer-box:focus-within {
+      border-color: rgba(96, 165, 250, 0.65) !important;
+      box-shadow: 0 12px 34px rgba(59, 130, 246, 0.18);
+      transform: translateY(-1px);
+    }
+    .suggestions { perspective: 1100px; }
+    .suggestion-card {
+      background: rgba(27, 33, 46, 0.72) !important;
+      backdrop-filter: blur(12px);
+      transform-style: preserve-3d;
+      transition: transform 0.22s cubic-bezier(0.22, 1, 0.36, 1), border-color 0.22s ease, box-shadow 0.22s ease, background 0.22s ease;
+      animation: cardEnter3D 0.55s cubic-bezier(0.22, 1, 0.36, 1) backwards;
+    }
+    .suggestion-card:nth-child(2) { animation-delay: 0.06s; }
+    .suggestion-card:nth-child(3) { animation-delay: 0.12s; }
+    .suggestion-card:nth-child(4) { animation-delay: 0.18s; }
+    .suggestion-card:hover {
+      transform: perspective(900px) translateY(-6px) rotateX(4deg) scale(1.02);
+      border-color: rgba(96, 165, 250, 0.55) !important;
+      box-shadow: 0 18px 36px rgba(15, 23, 42, 0.55), 0 0 22px rgba(96, 165, 250, 0.16);
+    }
+    .turn { animation: msgIn3D 0.32s cubic-bezier(0.22, 1, 0.36, 1); }
+    .ai-badge {
+      background: radial-gradient(circle at 30% 30%, rgba(245, 158, 11, 0.35), rgba(96, 165, 250, 0.35), rgba(167, 139, 250, 0.35)) !important;
+      border-color: rgba(147, 197, 253, 0.45) !important;
+      box-shadow: 0 0 14px rgba(96, 165, 250, 0.28);
+    }
+    .plan-card {
+      transform-style: preserve-3d;
+      transition: transform 0.22s ease, border-color 0.22s ease, box-shadow 0.22s ease;
+    }
+    .plan-card:hover {
+      transform: perspective(900px) translateY(-5px) rotateX(3deg);
+      box-shadow: 0 16px 32px rgba(0, 0, 0, 0.42);
+    }
+    .modal-backdrop { backdrop-filter: blur(8px); }
+    .modal {
+      background: rgba(19, 23, 32, 0.92) !important;
+      backdrop-filter: blur(22px);
+      animation: modalPop3D 0.26s cubic-bezier(0.22, 1, 0.36, 1);
+      box-shadow: 0 28px 70px rgba(0, 0, 0, 0.65);
+    }
+    .new-chat-btn, .btn-primary, .upgrade-pill-btn, .send-btn {
+      transition: transform 0.16s ease, box-shadow 0.2s ease, filter 0.2s ease;
+    }
+    .new-chat-btn:hover, .btn-primary:hover, .upgrade-pill-btn:hover, .send-btn:hover {
+      transform: translateY(-1px);
+      box-shadow: 0 8px 20px rgba(96, 165, 250, 0.25);
+    }
+    @media (prefers-reduced-motion: reduce) {
+      .orb-core, .orb-ring, .turn, .modal, .suggestion-card { animation: none !important; }
+      .auth-card, .suggestion-card, .plan-card { transition: none !important; }
+    }
+    .toast {
+      position: fixed;
+      bottom: 22px;
+      right: 22px;
+      z-index: 90;
+      background: rgba(19, 23, 32, 0.95);
+      border: 1px solid var(--border);
+      color: var(--text);
+      padding: 10px 16px;
+      border-radius: 12px;
+      font-size: 0.86rem;
+      box-shadow: 0 14px 36px rgba(0, 0, 0, 0.55);
+      backdrop-filter: blur(12px);
+    }
+    .toast.error { border-color: rgba(248, 113, 113, 0.55); color: #fecaca; }
+    .toast.success { border-color: rgba(52, 211, 153, 0.55); color: #a7f3d0; }
+
+    @media (max-width: 820px) {
+      aside { position: fixed; top: 0; left: 0; bottom: 0; z-index: 30; transform: translateX(-100%); }
+      aside.open { transform: translateX(0); }
+      .menu-btn { display: inline-block; }
+      .topic-box { max-width: 170px; }
+      .user-bubble { max-width: 90%; }
+    }
+  </style>
+</head>
+<body>
+  <canvas id="surya-3d-canvas" aria-hidden="true"></canvas>
+
+  <!-- ================= AUTHENTICATION VIEW ================= -->
+  <section id="auth-view" class="hidden">
+    <div class="auth-card" id="auth-card-3d">
+      <div class="auth-brand" style="display:flex; align-items:center; gap:14px; margin-bottom:8px;">
+        <div class="surya-orb-3d" aria-hidden="true">
+          <div class="orb-ring r1"></div>
+          <div class="orb-ring r2"></div>
+          <div class="orb-ring r3"></div>
+          <div class="orb-core"></div>
+        </div>
+        <div>
+          <h1 class="spark-grad" style="margin:0;">Surya AI</h1>
+          <div style="font-size:0.78rem; color:var(--muted);">Next-Gen Intelligent Assistant</div>
+        </div>
+      </div>
+      <p class="auth-subtitle">Sign up first, then log in to access your private AI workspace.</p>
+
+      <div class="auth-tabs" id="auth-tabs">
+        <button type="button" class="auth-tab active" id="tab-signup">Sign Up</button>
+        <button type="button" class="auth-tab" id="tab-login">Log In</button>
+      </div>
+
+      <div id="auth-alert" class="alert hidden"></div>
+
+      <!-- Sign Up Form -->
+      <form id="signup-form">
+        <div class="field">
+          <label for="signup-name">Full Name</label>
+          <input id="signup-name" type="text" required minlength="2" placeholder="Surya User" />
+        </div>
+        <div class="field">
+          <label for="signup-email">Email</label>
+          <input id="signup-email" type="email" required placeholder="you@example.com" />
+        </div>
+        <div class="field">
+          <label for="signup-password">Password</label>
+          <div class="input-wrap">
+            <input id="signup-password" type="password" required minlength="8" placeholder="Create a strong password" />
+            <button type="button" class="pw-toggle" data-target="signup-password">Show</button>
+          </div>
+          <div class="hint">At least 8 characters, including 1 letter and 1 number.</div>
+        </div>
+        <button type="submit" class="btn-primary" id="signup-btn">Create Account</button>
+      </form>
+
+      <!-- Log In Form -->
+      <form id="login-form" class="hidden">
+        <div class="field">
+          <label for="login-email">Email</label>
+          <input id="login-email" type="email" required placeholder="you@example.com" />
+        </div>
+        <div class="field">
+          <label for="login-password">Password</label>
+          <div class="input-wrap">
+            <input id="login-password" type="password" required placeholder="Enter your password" />
+            <button type="button" class="pw-toggle" data-target="login-password">Show</button>
+          </div>
+        </div>
+        <button type="submit" class="btn-primary" id="login-btn">Log In to Surya AI</button>
+        <button type="button" class="link-btn" id="open-reset-btn">Forgot password?</button>
+      </form>
+
+      <!-- Password Reset Form -->
+      <form id="reset-form" class="hidden">
+        <div class="field">
+          <label for="reset-email">Account Email</label>
+          <input id="reset-email" type="email" required placeholder="you@example.com" />
+        </div>
+        <div class="field">
+          <label for="reset-token">Reset Token (leave blank first to email a code)</label>
+          <input id="reset-token" type="text" placeholder="Paste reset token from your email" />
+        </div>
+        <div class="field">
+          <label for="reset-new-pw">New Password</label>
+          <input id="reset-new-pw" type="password" placeholder="At least 8 chars (letter + number)" />
+        </div>
+        <button type="submit" class="btn-primary" id="reset-submit-btn">Send Reset Email / Update Password</button>
+        <button type="button" class="link-btn" id="back-to-login-btn">Back to Log In</button>
+      </form>
+
+      <!-- Email Verification Form (when REQUIRE_EMAIL_VERIFICATION=true) -->
+      <form id="verify-email-form" class="hidden">
+        <div class="field">
+          <label for="verify-email-input">Email</label>
+          <input id="verify-email-input" type="email" required placeholder="you@example.com" />
+        </div>
+        <div class="field">
+          <label for="verify-code-input">6-Digit Verification Code</label>
+          <input id="verify-code-input" type="text" required minlength="6" maxlength="12" placeholder="123456" />
+        </div>
+        <button type="submit" class="btn-primary">Verify Email &amp; Continue to Login</button>
+        <button type="button" class="link-btn" id="resend-verify-btn">Resend code</button>
+      </form>
+
+      <div id="google-oauth-wrap" class="hidden" style="margin-top:14px;">
+        <button type="button" class="logout-btn" id="google-oauth-btn" style="width:100%; padding:10px; font-size:0.88rem;">Continue with Google</button>
+      </div>
+      <div style="margin-top:16px; padding-top:12px; border-top:1px solid var(--border); display:flex; gap:10px; flex-wrap:wrap; justify-content:center; font-size:0.75rem;">
+        <a href="/policies/terms" style="color:var(--muted);">Terms</a>
+        <a href="/policies/privacy" style="color:var(--muted);">Privacy</a>
+        <a href="/policies/refund" style="color:var(--muted);">Refund Policy</a>
+        <a href="/policies/contact" style="color:var(--muted);">Contact</a>
+      </div>
+    </div>
+  </section>
+
+  <!-- ================= MAIN CHAT WORKSPACE ================= -->
+  <section id="app-view" class="hidden">
+    <aside id="sidebar">
+      <div class="sidebar-top">
+        <div class="brand-row"><span class="spark-grad">Surya AI</span></div>
+      </div>
+
+      <button class="new-chat-btn" id="new-chat-btn"><span>+</span><span>New chat</span></button>
+      <input class="search-input" id="search-sessions" type="text" placeholder="Search chats..." />
+
+      <div class="section-label">Recent</div>
+      <div class="sessions" id="sessions-list"></div>
+
+      <div class="workspace-tools">
+        <button type="button" class="tool-nav-btn" id="open-docs-btn">Knowledge Docs</button>
+        <button type="button" class="tool-nav-btn" id="open-mem-btn">Memory</button>
+      </div>
+      <button type="button" class="tool-nav-btn hidden" id="open-admin-btn" style="width:100%; border-color:var(--accent-1); color:var(--accent-1);">Admin Dashboard</button>
+
+      <div class="plan-banner" id="plan-banner">
+        <div>
+          <strong id="plan-name">Surya Mini (FREE)</strong>
+        </div>
+        <button type="button" class="upgrade-pill-btn" id="open-upgrade-btn">Upgrade</button>
+      </div>
+
+      <div class="user-footer">
+        <div class="avatar" id="user-avatar">S</div>
+        <div class="user-meta">
+          <div class="user-name" id="user-name">User</div>
+          <div class="user-email" id="user-email">user@example.com</div>
+        </div>
+        <button class="logout-btn" id="logout-btn">Log out</button>
+      </div>
+    </aside>
+
+    <main>
+      <header>
+        <div class="header-left">
+          <button class="menu-btn" id="menu-btn">Menu</button>
+          <strong class="spark-grad" style="font-size:1.06rem;">Surya AI</strong>
+          <select class="model-select" id="model-select" title="Select Surya AI Model">
+            <option value="surya-mini">Surya Mini (Free)</option>
+            <option value="surya-core">Surya Core (Plus)</option>
+            <option value="surya-ultra">Surya Ultra (Pro)</option>
+          </select>
+          <select class="model-select" id="persona-select" title="Select AI Persona">
+            <option value="default">Balanced</option>
+            <option value="coder">Coder</option>
+            <option value="tutor">Study Tutor</option>
+            <option value="writer">Writer</option>
+            <option value="analyst">Analyst</option>
+          </select>
+        </div>
+        <div class="header-right">
+          <button type="button" class="header-btn hidden" id="header-admin-btn" style="border-color:var(--accent-1); color:var(--accent-1);">Admin</button>
+          <button type="button" class="header-btn hidden" id="share-btn">Share</button>
+          <button type="button" class="header-btn hidden" id="export-btn">Export .md</button>
+          <div class="topic-box">
+            <span>Topic:</span>
+            <input id="topic-input" type="text" placeholder="Optional topic focus..." />
+          </div>
+        </div>
+      </header>
+
+      <div id="chat-scroll">
+        <div class="chat-container" id="chat-container"></div>
+      </div>
+
+      <div class="composer-wrap">
+        <form class="composer-box" id="chat-form">
+          <div class="attachments-preview hidden" id="attachments-preview"></div>
+          <div class="composer-row">
+            <input type="file" id="doc-upload-input" class="hidden" accept=".pdf,.docx,.xlsx,.txt,.md,.py,.json,.csv,.log" />
+            <input type="file" id="img-upload-input" class="hidden" accept="image/png,image/jpeg,image/webp,image/gif" />
+            <button type="button" class="composer-btn" id="attach-doc-btn" title="Upload PDF or text document for RAG">+ Doc</button>
+            <button type="button" class="composer-btn" id="attach-img-btn" title="Attach image">+ Img</button>
+            <button type="button" class="composer-btn" id="mic-btn" title="Voice input">Mic</button>
+            <textarea id="message-input" rows="1" placeholder="Ask Surya AI anything..."></textarea>
+            <button class="stop-btn hidden" type="button" id="stop-btn">Stop</button>
+            <button class="send-btn" type="submit" id="send-btn" title="Send">&#10148;</button>
+          </div>
+        </form>
+        <div class="disclaimer">Surya AI streams replies, searches your docs & the web, and saves per-user memory.</div>
+      </div>
+    </main>
+  </section>
+
+  <!-- ================= KNOWLEDGE DOCS MODAL ================= -->
+  <div class="modal-backdrop hidden" id="docs-modal">
+    <div class="modal">
+      <div class="modal-head">
+        <h3>Knowledge Base Documents</h3>
+        <button type="button" class="icon-sm" id="close-docs-btn">Close</button>
+      </div>
+      <div style="display:flex; gap:8px;">
+        <button type="button" class="btn-primary" id="modal-upload-doc-btn" style="width:auto; padding:8px 14px;">+ Upload PDF / Text</button>
+        <span style="font-size:0.8rem; color:var(--muted); align-self:center;">Indexed privately for your account.</span>
+      </div>
+      <div class="modal-list" id="docs-list"></div>
+    </div>
+  </div>
+
+  <!-- ================= MEMORY MODAL ================= -->
+  <div class="modal-backdrop hidden" id="mem-modal">
+    <div class="modal">
+      <div class="modal-head">
+        <h3>Long-Term Memory</h3>
+        <button type="button" class="icon-sm" id="close-mem-btn">Close</button>
+      </div>
+      <form id="add-mem-form" style="display:flex; gap:8px;">
+        <input id="new-mem-input" class="search-input" type="text" placeholder="Add fact to remember across all chats..." />
+        <button type="submit" class="btn-primary" style="width:auto; padding:8px 14px;">Save</button>
+      </form>
+      <div class="modal-list" id="mem-list"></div>
+    </div>
+  </div>
+
+  <!-- ================= SURYA PLANS & RAZORPAY UPGRADE MODAL ================= -->
+  <div class="modal-backdrop hidden" id="upgrade-modal">
+    <div class="modal" style="max-width:620px;">
+      <div class="modal-head">
+        <h3>Upgrade Your Surya AI Plan</h3>
+        <button type="button" class="icon-sm" id="close-upgrade-btn">Close</button>
+      </div>
+      <div id="upgrade-reason" class="alert error hidden"></div>
+      <div id="razorpay-note" style="font-size:0.8rem; color:var(--muted);"></div>
+      <div class="plans-grid" id="plans-grid"></div>
+      <div style="font-size:0.75rem; color:var(--muted); display:flex; gap:12px; flex-wrap:wrap;">
+        <a href="/policies/terms" target="_blank" style="color:var(--accent-1);">Terms</a>
+        <a href="/policies/privacy" target="_blank" style="color:var(--accent-1);">Privacy</a>
+        <a href="/policies/refund" target="_blank" style="color:var(--accent-1);">Refund Policy</a>
+        <a href="/policies/contact" target="_blank" style="color:var(--accent-1);">Contact Support</a>
+      </div>
+    </div>
+  </div>
+
+  <!-- ================= ADMIN DASHBOARD MODAL ================= -->
+  <div class="modal-backdrop hidden" id="admin-modal">
+    <div class="modal" style="max-width:720px;">
+      <div class="modal-head">
+        <h3>Surya AI Admin Dashboard</h3>
+        <div style="display:flex; gap:8px; align-items:center;">
+          <button type="button" class="logout-btn" id="admin-backup-btn">Backup DB</button>
+          <button type="button" class="icon-sm" id="close-admin-btn">Close</button>
+        </div>
+      </div>
+      <div class="stat-grid" id="admin-stats" style="grid-template-columns:repeat(5,1fr);"></div>
+      <div class="auth-tabs" style="margin-bottom:0;">
+        <button type="button" class="auth-tab active" id="admin-tab-users">Users &amp; Roles</button>
+        <button type="button" class="auth-tab" id="admin-tab-orders">Razorpay Orders</button>
+      </div>
+      <div class="modal-list" id="admin-users-list"></div>
+      <div class="modal-list hidden" id="admin-orders-list"></div>
+    </div>
+  </div>
+
+  <div id="toast" class="toast hidden"></div>
+
+  <script>
+    const authView = document.getElementById("auth-view");
+    const appView = document.getElementById("app-view");
+    const authAlert = document.getElementById("auth-alert");
+    const authTabs = document.getElementById("auth-tabs");
+    const tabSignup = document.getElementById("tab-signup");
+    const tabLogin = document.getElementById("tab-login");
+    const signupForm = document.getElementById("signup-form");
+    const loginForm = document.getElementById("login-form");
+    const resetForm = document.getElementById("reset-form");
+    const verifyEmailForm = document.getElementById("verify-email-form");
+
+    const sidebar = document.getElementById("sidebar");
+    const sessionsList = document.getElementById("sessions-list");
+    const searchSessionsInput = document.getElementById("search-sessions");
+    const chatContainer = document.getElementById("chat-container");
+    const chatScroll = document.getElementById("chat-scroll");
+    const topicInput = document.getElementById("topic-input");
+    const modelSelect = document.getElementById("model-select");
+    const personaSelect = document.getElementById("persona-select");
+    const shareBtn = document.getElementById("share-btn");
+    const exportBtn = document.getElementById("export-btn");
+    const messageInput = document.getElementById("message-input");
+    const sendBtn = document.getElementById("send-btn");
+    const stopBtn = document.getElementById("stop-btn");
+    const attachmentsPreview = document.getElementById("attachments-preview");
+
+    let currentUser = null;
+    let currentSessionId = null;
+    let selectedModelId = "surya-mini";
+    let billingState = null;
+    let pendingImages = [];
+    let activeAbortController = null;
+
+    function showToast(msg, type = "success") {
+      const t = document.getElementById("toast");
+      t.textContent = msg;
+      t.className = `toast ${type}`;
+      clearTimeout(t._timer);
+      t._timer = setTimeout(() => t.classList.add("hidden"), 3200);
+    }
+
+    function showAuthAlert(msg, type = "error") {
+      authAlert.textContent = msg;
+      authAlert.className = `alert ${type}`;
+    }
+    function clearAuthAlert() {
+      authAlert.className = "alert hidden";
+      authAlert.textContent = "";
+    }
+
+    function switchAuthTab(mode, keepAlert = false) {
+      if (!keepAlert) clearAuthAlert();
+      resetForm.classList.add("hidden");
+      verifyEmailForm.classList.add("hidden");
+      authTabs.classList.remove("hidden");
+      const isSignup = mode === "signup";
+      tabSignup.classList.toggle("active", isSignup);
+      tabLogin.classList.toggle("active", !isSignup);
+      signupForm.classList.toggle("hidden", !isSignup);
+      loginForm.classList.toggle("hidden", isSignup);
+    }
+
+    tabSignup.onclick = () => switchAuthTab("signup");
+    tabLogin.onclick = () => switchAuthTab("login");
+    document.getElementById("open-reset-btn").onclick = () => {
+      clearAuthAlert();
+      authTabs.classList.add("hidden");
+      signupForm.classList.add("hidden");
+      loginForm.classList.add("hidden");
+      resetForm.classList.remove("hidden");
+    };
+    document.getElementById("back-to-login-btn").onclick = () => switchAuthTab("login");
+
+    document.querySelectorAll(".pw-toggle").forEach((btn) => {
+      btn.onclick = () => {
+        const input = document.getElementById(btn.dataset.target);
+        const hidden = input.type === "password";
+        input.type = hidden ? "text" : "password";
+        btn.textContent = hidden ? "Hide" : "Show";
+      };
+    });
+
+    function escapeHtml(text) {
+      return text.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
+    }
+
+    function renderInline(text) {
+      return text
+        .replace(/`([^`]+)`/g, "<code>$1</code>")
+        .replace(/\*\*([^*]+)\*\*/g, "<strong>$1</strong>")
+        .replace(/\*([^*]+)\*/g, "<em>$1</em>")
+        .replace(/\[([^\]]+)\]\((https?:\/\/[^)\s]+)\)/g, '<a href="$2" target="_blank" rel="noopener noreferrer">$1</a>');
+    }
+
+    function renderMarkdown(raw) {
+      const blocks = [];
+      let text = raw.replace(/```(\w*)\n([\s\S]*?)```/g, (_, lang, code) => {
+        const idx = blocks.length;
+        blocks.push({ lang: lang || "code", code: code.replace(/\n$/, "") });
+        return `@@CODEBLOCK_${idx}@@`;
+      });
+
+      text = escapeHtml(text);
+      const lines = text.split("\n");
+      const out = [];
+      let inUl = false;
+      let i = 0;
+
+      while (i < lines.length) {
+        const line = lines[i];
+        // Simple markdown table detection
+        if (line.includes("|") && i + 1 < lines.length && /^\s*\|?[-:\s|]+\|?\s*$/.test(lines[i + 1])) {
+          if (inUl) { out.push("</ul>"); inUl = false; }
+          const headers = line.split("|").map((c) => c.trim()).filter(Boolean);
+          out.push("<table><thead><tr>" + headers.map((h) => `<th>${renderInline(h)}</th>`).join("") + "</tr></thead><tbody>");
+          i += 2;
+          while (i < lines.length && lines[i].includes("|")) {
+            const cells = lines[i].split("|").map((c) => c.trim()).filter(Boolean);
+            if (!cells.length) break;
+            out.push("<tr>" + cells.map((c) => `<td>${renderInline(c)}</td>`).join("") + "</tr>");
+            i += 1;
+          }
+          out.push("</tbody></table>");
+          continue;
+        }
+
+        const bullet = line.match(/^\s*[-*]\s+(.*)$/);
+        if (bullet) {
+          if (!inUl) { out.push("<ul>"); inUl = true; }
+          out.push(`<li>${renderInline(bullet[1])}</li>`);
+        } else {
+          if (inUl) { out.push("</ul>"); inUl = false; }
+          if (line.trim() !== "") {
+            const quote = line.match(/^&gt;\s?(.*)$/);
+            const heading = line.match(/^#{1,3}\s+(.*)$/);
+            if (quote) out.push(`<blockquote>${renderInline(quote[1])}</blockquote>`);
+            else if (heading) out.push(`<p><strong>${renderInline(heading[1])}</strong></p>`);
+            else out.push(`<p>${renderInline(line)}</p>`);
+          }
+        }
+        i += 1;
+      }
+      if (inUl) out.push("</ul>");
+
+      let html = out.join("");
+      html = html.replace(/@@CODEBLOCK_(\d+)@@/g, (_, idx) => {
+        const b = blocks[Number(idx)];
+        return `<div class="code-wrap"><div class="code-head"><span>${escapeHtml(b.lang)}</span><button type="button" class="copy-code-btn" data-code="${escapeHtml(b.code)}">Copy</button></div><pre><code>${escapeHtml(b.code)}</code></pre></div>`;
+      });
+      return html;
+    }
+
+    function bindCodeCopy(scope) {
+      scope.querySelectorAll(".copy-code-btn").forEach((btn) => {
+        btn.onclick = async () => {
+          await navigator.clipboard.writeText(btn.dataset.code);
+          btn.textContent = "Copied!";
+          setTimeout(() => { btn.textContent = "Copy"; }, 1400);
+        };
+      });
+      if (typeof window.renderMathInElement === "function") {
+        window.renderMathInElement(scope, {
+          delimiters: [
+            { left: "$$", right: "$$", display: true },
+            { left: "$", right: "$", display: false }
+          ],
+          throwOnError: false
+        });
+      }
+    }
+
+    function speakText(text) {
+      if (!("speechSynthesis" in window)) return;
+      window.speechSynthesis.cancel();
+      window.speechSynthesis.speak(new SpeechSynthesisUtterance(text));
+    }
+
+    function buildAiActions(rawText, isLast, aiIndex, savedRating = 0) {
+      const bar = document.createElement("div");
+      bar.className = "msg-actions";
+
+      const copyBtn = document.createElement("button");
+      copyBtn.type = "button";
+      copyBtn.className = "msg-action-btn";
+      copyBtn.textContent = "Copy";
+      copyBtn.onclick = async () => {
+        await navigator.clipboard.writeText(rawText);
+        copyBtn.textContent = "Copied";
+        setTimeout(() => { copyBtn.textContent = "Copy"; }, 1200);
+      };
+      bar.appendChild(copyBtn);
+
+      if ("speechSynthesis" in window) {
+        const speakBtn = document.createElement("button");
+        speakBtn.type = "button";
+        speakBtn.className = "msg-action-btn";
+        speakBtn.textContent = "Speak";
+        speakBtn.onclick = () => speakText(rawText);
+        bar.appendChild(speakBtn);
+      }
+
+      if (currentSessionId) {
+        for (const [label, val] of [["Good", 1], ["Bad", -1]]) {
+          const rateBtn = document.createElement("button");
+          rateBtn.type = "button";
+          rateBtn.className = "msg-action-btn";
+          rateBtn.textContent = savedRating === val ? `${label} *` : label;
+          rateBtn.onclick = async () => {
+            await fetch(`/api/sessions/${currentSessionId}/feedback`, {
+              method: "POST",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify({ message_index: aiIndex, rating: val }),
+            });
+            bar.querySelectorAll("[data-rate]").forEach((b) => { b.textContent = b.dataset.label; });
+            rateBtn.textContent = `${label} *`;
+          };
+          rateBtn.dataset.rate = String(val);
+          rateBtn.dataset.label = label;
+          bar.appendChild(rateBtn);
+        }
+      }
+
+      if (isLast && currentSessionId) {
+        const regenBtn = document.createElement("button");
+        regenBtn.type = "button";
+        regenBtn.className = "msg-action-btn";
+        regenBtn.textContent = "Regenerate";
+        regenBtn.onclick = () => regenerateLastReply();
+        bar.appendChild(regenBtn);
+      }
+      return bar;
+    }
+
+    function refreshTurnActions(feedbackMap = {}) {
+      chatContainer.querySelectorAll(".msg-actions").forEach((el) => el.remove());
+      const userTurns = chatContainer.querySelectorAll(".turn.user");
+      if (userTurns.length) {
+        const lastUser = userTurns[userTurns.length - 1];
+        const rawPrompt = lastUser.dataset.raw || "";
+        if (rawPrompt && currentSessionId) {
+          const actions = document.createElement("div");
+          actions.className = "msg-actions";
+          const editBtn = document.createElement("button");
+          editBtn.type = "button";
+          editBtn.className = "msg-action-btn";
+          editBtn.textContent = "Edit & resend";
+          editBtn.onclick = () => {
+            messageInput.value = rawPrompt;
+            messageInput.dataset.rewind = "1";
+            messageInput.focus();
+          };
+          actions.appendChild(editBtn);
+          lastUser.appendChild(actions);
+        }
+      }
+
+      const aiTurns = chatContainer.querySelectorAll(".turn.assistant");
+      aiTurns.forEach((turn, idx) => {
+        const raw = turn.dataset.raw || "";
+        const wrap = turn.querySelector(".ai-body-wrap");
+        const saved = Number(feedbackMap[idx] || feedbackMap[String(idx)] || 0);
+        if (raw && wrap) wrap.appendChild(buildAiActions(raw, idx === aiTurns.length - 1, idx, saved));
+      });
+    }
+
+    function appendMessage(role, content) {
+      const welcome = chatContainer.querySelector(".welcome");
+      if (welcome) welcome.remove();
+
+      const turn = document.createElement("div");
+      turn.className = `turn ${role}`;
+      turn.dataset.raw = content;
+
+      if (role === "user") {
+        const bubble = document.createElement("div");
+        bubble.className = "user-bubble";
+        bubble.textContent = content;
+        turn.appendChild(bubble);
+      } else {
+        const row = document.createElement("div");
+        row.className = "ai-row";
+        row.innerHTML = `<div class="ai-badge">S</div>`;
+        const wrap = document.createElement("div");
+        wrap.className = "ai-body-wrap";
+        const body = document.createElement("div");
+        body.className = "ai-content";
+        body.innerHTML = renderMarkdown(content);
+        bindCodeCopy(body);
+        wrap.appendChild(body);
+        row.appendChild(wrap);
+        turn.appendChild(row);
+      }
+
+      chatContainer.appendChild(turn);
+      chatScroll.scrollTop = chatScroll.scrollHeight;
+      return turn;
+    }
+
+    function renderWelcome() {
+      shareBtn.classList.add("hidden");
+      exportBtn.classList.add("hidden");
+      const firstName = (currentUser?.name || "there").split(" ")[0];
+      chatContainer.innerHTML = `
+        <div class="welcome">
+          <div style="display:flex; align-items:center; gap:16px; margin-bottom:10px;">
+            <div class="surya-orb-3d" aria-hidden="true">
+              <div class="orb-ring r1"></div>
+              <div class="orb-ring r2"></div>
+              <div class="orb-ring r3"></div>
+              <div class="orb-core"></div>
+            </div>
+            <div>
+              <h2 class="spark-grad" style="margin:0 0 4px;">Hello, ${escapeHtml(firstName)}</h2>
+              <p style="margin:0;">How can Surya AI help you today?</p>
+            </div>
+          </div>
+          <div class="suggestions">
+            <button type="button" class="suggestion-card" data-prompt="Introduce yourself as Surya AI and summarize your tools.">
+              <strong>Meet Surya AI</strong>
+              <span>Explore memory, tools, documents, and web search.</span>
+            </button>
+            <button type="button" class="suggestion-card" data-prompt="Search the web for the latest Python 3.13 highlights and summarize in a table.">
+              <strong>Live Web Search</strong>
+              <span>Get up-to-date answers from the web.</span>
+            </button>
+            <button type="button" class="suggestion-card" data-prompt="Use Python to generate the first 10 Fibonacci numbers and show the code.">
+              <strong>Run Python</strong>
+              <span>Execute short calculations in isolated Python.</span>
+            </button>
+            <button type="button" class="suggestion-card" data-prompt="Search my uploaded documents and summarize the key points.">
+              <strong>Search My Docs</strong>
+              <span>Ask questions over your uploaded PDFs & notes.</span>
+            </button>
+          </div>
+        </div>
+      `;
+      chatContainer.querySelectorAll(".suggestion-card").forEach((card) => {
+        card.onclick = () => {
+          messageInput.value = card.dataset.prompt;
+          sendMessage();
+        };
+      });
+    }
+
+    function renderAttachmentChips() {
+      attachmentsPreview.innerHTML = "";
+      if (!pendingImages.length) {
+        attachmentsPreview.classList.add("hidden");
+        return;
+      }
+      attachmentsPreview.classList.remove("hidden");
+      pendingImages.forEach((img, idx) => {
+        const chip = document.createElement("div");
+        chip.className = "attach-chip";
+        chip.innerHTML = `<img src="data:${img.mime_type};base64,${img.data}" /><span>${escapeHtml(img.name)}</span>`;
+        const rm = document.createElement("button");
+        rm.type = "button";
+        rm.className = "icon-sm danger";
+        rm.textContent = "x";
+        rm.onclick = () => {
+          pendingImages.splice(idx, 1);
+          renderAttachmentChips();
+        };
+        chip.appendChild(rm);
+        attachmentsPreview.appendChild(chip);
+      });
+    }
+
+    async function loadSessions() {
+      const q = encodeURIComponent(searchSessionsInput.value.trim());
+      const res = await fetch(`/api/sessions?q=${q}`);
+      if (res.status === 401) { showAuthScreen(); return; }
+      const data = await res.json();
+      sessionsList.innerHTML = "";
+      for (const s of data.sessions) {
+        const item = document.createElement("div");
+        item.className = `session-item ${s.session_id === currentSessionId ? "active" : ""}`;
+        const title = document.createElement("span");
+        title.className = "session-title";
+        title.textContent = s.title || "New chat";
+        item.onclick = () => openSession(s.session_id);
+
+        const actions = document.createElement("div");
+        actions.className = "session-actions";
+
+        const ren = document.createElement("button");
+        ren.className = "icon-sm";
+        ren.textContent = "Edit";
+        ren.onclick = async (e) => {
+          e.stopPropagation();
+          const next = prompt("Rename chat:", s.title || "");
+          if (!next || !next.trim()) return;
+          await fetch(`/api/sessions/${s.session_id}`, {
+            method: "PATCH",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ title: next.trim() }),
+          });
+          loadSessions();
+        };
+
+        const del = document.createElement("button");
+        del.className = "icon-sm danger";
+        del.textContent = "x";
+        del.onclick = async (e) => {
+          e.stopPropagation();
+          await fetch(`/api/sessions/${s.session_id}`, { method: "DELETE" });
+          if (currentSessionId === s.session_id) startNewChat();
+          else loadSessions();
+        };
+
+        actions.append(ren, del);
+        item.append(title, actions);
+        sessionsList.appendChild(item);
+      }
+    }
+
+    async function openSession(sessionId) {
+      const res = await fetch(`/api/sessions/${sessionId}`);
+      if (res.status === 401) { showAuthScreen(); return; }
+      if (!res.ok) return;
+      const data = await res.json();
+      currentSessionId = data.session_id;
+      topicInput.value = data.topic || "";
+      shareBtn.classList.remove("hidden");
+      exportBtn.classList.remove("hidden");
+      chatContainer.innerHTML = "";
+      if (!data.messages.length) renderWelcome();
+      else {
+        data.messages.forEach((m) => appendMessage(m.role, m.content));
+        refreshTurnActions(data.feedback || {});
+      }
+      sidebar.classList.remove("open");
+      loadSessions();
+    }
+
+    function startNewChat() {
+      currentSessionId = null;
+      topicInput.value = "";
+      pendingImages = [];
+      renderAttachmentChips();
+      renderWelcome();
+      sidebar.classList.remove("open");
+      loadSessions();
+      messageInput.focus();
+    }
+
+    function setStreamingUi(isStreaming) {
+      sendBtn.classList.toggle("hidden", isStreaming);
+      stopBtn.classList.toggle("hidden", !isStreaming);
+    }
+
+    async function sendMessage(overrideRewind = false, overrideText = null) {
+      const text = (overrideText !== null ? overrideText : messageInput.value).trim();
+      if (!text || activeAbortController) return;
+
+      const rewindLast = overrideRewind || messageInput.dataset.rewind === "1";
+      delete messageInput.dataset.rewind;
+      if (overrideText === null) {
+        messageInput.value = "";
+        messageInput.style.height = "auto";
+      }
+
+      if (rewindLast) {
+        const turns = chatContainer.querySelectorAll(".turn");
+        if (turns.length >= 2) {
+          turns[turns.length - 1].remove();
+          turns[turns.length - 2].remove();
+        }
+      }
+
+      const imagesToSend = pendingImages.map(({ mime_type, data }) => ({ mime_type, data }));
+      const displayText = imagesToSend.length ? `[${imagesToSend.length} image(s) attached]\n${text}` : text;
+      pendingImages = [];
+      renderAttachmentChips();
+
+      appendMessage("user", displayText);
+
+      const pendingTurn = document.createElement("div");
+      pendingTurn.className = "turn assistant";
+      pendingTurn.innerHTML = `
+        <div class="ai-row">
+          <div class="ai-badge">S</div>
+          <div class="ai-body-wrap">
+            <div class="status-pill hidden"></div>
+            <div class="ai-content"><div class="typing"><span></span><span></span><span></span></div></div>
+          </div>
+        </div>
+      `;
+      chatContainer.appendChild(pendingTurn);
+      chatScroll.scrollTop = chatScroll.scrollHeight;
+
+      const statusEl = pendingTurn.querySelector(".status-pill");
+      const contentEl = pendingTurn.querySelector(".ai-content");
+      let streamedText = "";
+
+      activeAbortController = new AbortController();
+      setStreamingUi(true);
+
+      try {
+        const res = await fetch("/api/chat/stream", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          signal: activeAbortController.signal,
+          body: JSON.stringify({
+            message: text,
+            session_id: currentSessionId,
+            topic: topicInput.value.trim(),
+            model_id: selectedModelId,
+            persona: personaSelect.value,
+            images: imagesToSend.length ? imagesToSend : null,
+            rewind_last: rewindLast,
+          }),
+        });
+        if (res.status === 401) {
+          showAuthScreen("Your session expired. Please log in again.");
+          return;
+        }
+        if (res.status === 402) {
+          const errData = await res.json();
+          pendingTurn.remove();
+          openUpgradeModal(errData.detail, errData.required_plan || "surya-core");
+          return;
+        }
+        if (!res.ok) {
+          const errData = await res.json();
+          throw new Error(errData.detail || "Request failed");
+        }
+
+        const reader = res.body.getReader();
+        const decoder = new TextDecoder();
+        let buffer = "";
+
+        while (true) {
+          const { value, done } = await reader.read();
+          if (done) break;
+          buffer += decoder.decode(value, { stream: true });
+          const frames = buffer.split("\n\n");
+          buffer = frames.pop() || "";
+
+          for (const frame of frames) {
+            if (!frame.startsWith("data: ")) continue;
+            const evt = JSON.parse(frame.slice(6));
+            if (evt.type === "status") {
+              statusEl.textContent = evt.text;
+              statusEl.classList.remove("hidden");
+            } else if (evt.type === "delta") {
+              statusEl.classList.add("hidden");
+              streamedText += evt.text;
+              contentEl.innerHTML = renderMarkdown(streamedText);
+              chatScroll.scrollTop = chatScroll.scrollHeight;
+            } else if (evt.type === "done") {
+              currentSessionId = evt.session_id;
+              shareBtn.classList.remove("hidden");
+              exportBtn.classList.remove("hidden");
+              const finalReply = evt.reply || streamedText;
+              pendingTurn.dataset.raw = finalReply;
+              contentEl.innerHTML = renderMarkdown(finalReply);
+              bindCodeCopy(contentEl);
+              refreshTurnActions();
+              await Promise.all([loadSessions(), loadBillingState()]);
+            } else if (evt.type === "error") {
+              throw new Error(evt.detail || "Streaming error");
+            }
+          }
+        }
+      } catch (err) {
+        if (err.name === "AbortError") {
+          pendingTurn.dataset.raw = streamedText || "(Stopped)";
+          contentEl.innerHTML = renderMarkdown(streamedText || "*Generation stopped.*");
+          refreshTurnActions();
+        } else {
+          contentEl.textContent = `Error: ${err.message}`;
+        }
+      } finally {
+        activeAbortController = null;
+        setStreamingUi(false);
+        messageInput.focus();
+      }
+    }
+
+    async function regenerateLastReply() {
+      if (!currentSessionId || activeAbortController) return;
+      const userTurns = chatContainer.querySelectorAll(".turn.user");
+      if (!userTurns.length) return;
+      const lastPrompt = userTurns[userTurns.length - 1].dataset.raw || "";
+      if (!lastPrompt) return;
+      await sendMessage(true, lastPrompt.replace(/^\[\d+ image\(s\) attached\]\n/, ""));
+    }
+
+    stopBtn.onclick = () => {
+      if (activeAbortController) activeAbortController.abort();
+    };
+
+    exportBtn.onclick = () => {
+      if (currentSessionId) window.open(`/api/sessions/${currentSessionId}/export`, "_blank");
+    };
+    shareBtn.onclick = async () => {
+      if (!currentSessionId) return;
+      const res = await fetch(`/api/sessions/${currentSessionId}/share`, { method: "POST" });
+      if (!res.ok) return;
+      const data = await res.json();
+      const fullUrl = `${window.location.origin}${data.share_url}`;
+      await navigator.clipboard.writeText(fullUrl);
+      shareBtn.textContent = "Link Copied";
+      setTimeout(() => { shareBtn.textContent = "Share"; }, 1600);
+    };
+
+    // Document & Image attachments
+    const docUploadInput = document.getElementById("doc-upload-input");
+    const imgUploadInput = document.getElementById("img-upload-input");
+    document.getElementById("attach-doc-btn").onclick = () => docUploadInput.click();
+    document.getElementById("modal-upload-doc-btn").onclick = () => docUploadInput.click();
+    document.getElementById("attach-img-btn").onclick = () => imgUploadInput.click();
+
+    docUploadInput.onchange = async () => {
+      const file = docUploadInput.files[0];
+      docUploadInput.value = "";
+      if (!file) return;
+      const form = new FormData();
+      form.append("file", file);
+      const res = await fetch("/api/documents", { method: "POST", body: form });
+      const data = await res.json();
+      if (!res.ok) {
+        showToast(data.detail || "Upload failed", "error");
+        return;
+      }
+      if (!document.getElementById("docs-modal").classList.contains("hidden")) {
+        loadDocsModal();
+      } else {
+        appendMessage("assistant", `Uploaded and indexed **${data.document.filename}** (${data.document.chunk_count} chunks). You can now ask Surya AI questions about it!`);
+      }
+    };
+
+    imgUploadInput.onchange = () => {
+      const file = imgUploadInput.files[0];
+      imgUploadInput.value = "";
+      if (!file) return;
+      const reader = new FileReader();
+      reader.onload = () => {
+        const result = String(reader.result || "");
+        const [, b64] = result.split(",", 2);
+        if (b64) {
+          pendingImages.push({ name: file.name, mime_type: file.type || "image/png", data: b64 });
+          renderAttachmentChips();
+        }
+      };
+      reader.readAsDataURL(file);
+    };
+
+    // Voice Mic (Web Speech API)
+    const micBtn = document.getElementById("mic-btn");
+    const SpeechRec = window.SpeechRecognition || window.webkitSpeechRecognition;
+    if (!SpeechRec) {
+      micBtn.classList.add("hidden");
+    } else {
+      const rec = new SpeechRec();
+      rec.lang = "en-US";
+      rec.interimResults = false;
+      let listening = false;
+      micBtn.onclick = () => {
+        if (listening) { rec.stop(); return; }
+        listening = true;
+        micBtn.classList.add("recording");
+        rec.start();
+      };
+      rec.onresult = (e) => {
+        const transcript = e.results[0][0].transcript;
+        messageInput.value = (messageInput.value ? messageInput.value + " " : "") + transcript;
+      };
+      rec.onend = () => {
+        listening = false;
+        micBtn.classList.remove("recording");
+      };
+    }
+
+    // Knowledge Docs Modal
+    const docsModal = document.getElementById("docs-modal");
+    async function loadDocsModal() {
+      const res = await fetch("/api/documents");
+      const data = await res.json();
+      const list = document.getElementById("docs-list");
+      list.innerHTML = data.documents.length ? "" : `<div style="color:var(--muted); font-size:0.86rem;">No documents uploaded yet.</div>`;
+      for (const d of data.documents) {
+        const row = document.createElement("div");
+        row.className = "modal-row";
+        row.innerHTML = `<span><strong>${escapeHtml(d.filename)}</strong> (${d.chunk_count} chunks)</span>`;
+        const del = document.createElement("button");
+        del.className = "icon-sm danger";
+        del.textContent = "Delete";
+        del.onclick = async () => {
+          await fetch(`/api/documents/${d.doc_id}`, { method: "DELETE" });
+          loadDocsModal();
+        };
+        row.appendChild(del);
+        list.appendChild(row);
+      }
+    }
+    document.getElementById("open-docs-btn").onclick = () => { docsModal.classList.remove("hidden"); loadDocsModal(); };
+    document.getElementById("close-docs-btn").onclick = () => docsModal.classList.add("hidden");
+
+    // Memory Modal
+    const memModal = document.getElementById("mem-modal");
+    async function loadMemModal() {
+      const mRes = await fetch("/api/memories");
+      const mData = await mRes.json();
+      const list = document.getElementById("mem-list");
+      list.innerHTML = mData.memories.length ? "" : `<div style="color:var(--muted); font-size:0.86rem;">No cross-chat memories saved yet.</div>`;
+      for (const m of mData.memories) {
+        const row = document.createElement("div");
+        row.className = "modal-row";
+        row.innerHTML = `<span>${escapeHtml(m.fact)}</span>`;
+        const del = document.createElement("button");
+        del.className = "icon-sm danger";
+        del.textContent = "Delete";
+        del.onclick = async () => {
+          await fetch(`/api/memories/${m.memory_id}`, { method: "DELETE" });
+          loadMemModal();
+        };
+        row.appendChild(del);
+        list.appendChild(row);
+      }
+    }
+    document.getElementById("open-mem-btn").onclick = () => { memModal.classList.remove("hidden"); loadMemModal(); };
+    document.getElementById("close-mem-btn").onclick = () => memModal.classList.add("hidden");
+    document.getElementById("add-mem-form").onsubmit = async (e) => {
+      e.preventDefault();
+      const input = document.getElementById("new-mem-input");
+      const fact = input.value.trim();
+      if (!fact) return;
+      await fetch("/api/memories", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ fact }),
+      });
+      input.value = "";
+      loadMemModal();
+    };
+
+    // Auth Screens & Handlers
+    function showAuthScreen(message = "") {
+      currentUser = null;
+      currentSessionId = null;
+      appView.classList.add("hidden");
+      authView.classList.remove("hidden");
+      const preferredTab = localStorage.getItem("surya_has_account") ? "login" : "signup";
+      switchAuthTab(preferredTab, Boolean(message));
+      if (message) showAuthAlert(message, "error");
+    }
+
+    async function loadBillingState() {
+      const res = await fetch("/api/billing/plans");
+      if (!res.ok) return;
+      billingState = await res.json();
+      const sub = billingState.subscription;
+
+      document.getElementById("plan-name").textContent = `${sub.display_name} (${sub.tier.toUpperCase()})`;
+
+      modelSelect.innerHTML = "";
+      for (const m of billingState.models) {
+        const opt = document.createElement("option");
+        opt.value = m.model_id;
+        opt.textContent = m.unlocked
+          ? `${m.display_name} (${m.tier === "free" ? "Free" : "Unlocked"})`
+          : `${m.display_name} — Rs.${m.price_inr} (Locked)`;
+        modelSelect.appendChild(opt);
+      }
+      const activeSpec = billingState.models.find((m) => m.model_id === selectedModelId);
+      if (!activeSpec || !activeSpec.unlocked) {
+        selectedModelId = sub.plan_id || "surya-mini";
+      }
+      modelSelect.value = selectedModelId;
+    }
+
+    function ensureRazorpayLoaded() {
+      return new Promise((resolve, reject) => {
+        if (window.Razorpay) { resolve(); return; }
+        const s = document.createElement("script");
+        s.src = "https://checkout.razorpay.com/v1/checkout.js";
+        s.onload = () => resolve();
+        s.onerror = () => reject(new Error("Could not load Razorpay Checkout script."));
+        document.head.appendChild(s);
+      });
+    }
+
+    async function startRazorpayCheckout(planId) {
+      const reasonEl = document.getElementById("upgrade-reason");
+      const res = await fetch("/api/billing/create-order", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ plan_id: planId }),
+      });
+      const order = await res.json();
+      if (!res.ok) {
+        reasonEl.textContent = order.detail || "Could not create Razorpay order.";
+        reasonEl.classList.remove("hidden");
+        return;
+      }
+
+      await ensureRazorpayLoaded();
+      const rzp = new window.Razorpay({
+        key: order.key_id,
+        amount: order.amount,
+        currency: order.currency,
+        name: "Surya AI",
+        description: order.description,
+        order_id: order.order_id,
+        prefill: order.prefill,
+        theme: { color: "#60a5fa" },
+        handler: async (response) => {
+          const vRes = await fetch("/api/billing/verify-payment", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+              razorpay_order_id: response.razorpay_order_id,
+              razorpay_payment_id: response.razorpay_payment_id,
+              razorpay_signature: response.razorpay_signature,
+            }),
+          });
+          const vData = await vRes.json();
+          if (!vRes.ok) {
+            reasonEl.textContent = vData.detail || "Payment verification failed.";
+            reasonEl.classList.remove("hidden");
+            return;
+          }
+          selectedModelId = vData.subscription.plan_id;
+          await loadBillingState();
+          document.getElementById("upgrade-modal").classList.add("hidden");
+          appendMessage("assistant", `Payment verified via Razorpay! Upgraded to **${vData.subscription.display_name}**.`);
+        },
+      });
+      rzp.open();
+    }
+
+    async function openUpgradeModal(reason = "", highlightPlan = "") {
+      await loadBillingState();
+      const modal = document.getElementById("upgrade-modal");
+      const reasonEl = document.getElementById("upgrade-reason");
+      if (reason) {
+        reasonEl.textContent = reason;
+        reasonEl.classList.remove("hidden");
+      } else {
+        reasonEl.classList.add("hidden");
+      }
+
+      document.getElementById("razorpay-note").textContent = billingState.razorpay_configured
+        ? "Payments are processed securely via Razorpay Checkout (UPI, Cards, NetBanking, Wallets)."
+        : "Razorpay keys are not set yet. Add RAZORPAY_KEY_ID and RAZORPAY_KEY_SECRET in .env to enable Razorpay Checkout.";
+
+      const grid = document.getElementById("plans-grid");
+      grid.innerHTML = "";
+      for (const m of billingState.models) {
+        const card = document.createElement("div");
+        card.className = `plan-card ${m.model_id === highlightPlan ? "highlight" : ""}`;
+        const priceLabel = m.price_inr === 0 ? "Free" : `Rs.${m.price_inr} / ${m.duration_days}d`;
+        card.innerHTML = `
+          <div>
+            <h4>${escapeHtml(m.display_name)}</h4>
+            <div class="plan-price">${priceLabel}</div>
+            <div class="plan-desc">${escapeHtml(m.tagline)}${m.allow_vision ? "<br/><br/>Vision enabled" : ""}</div>
+          </div>
+        `;
+        const btn = document.createElement("button");
+        btn.type = "button";
+        if (m.unlocked) {
+          btn.className = "logout-btn";
+          btn.textContent = m.model_id === selectedModelId ? "Active" : "Select";
+          btn.onclick = () => {
+            selectedModelId = m.model_id;
+            modelSelect.value = m.model_id;
+            modal.classList.add("hidden");
+          };
+        } else {
+          btn.className = "upgrade-pill-btn";
+          btn.textContent = `Pay Rs.${m.price_inr} via Razorpay`;
+          btn.onclick = () => startRazorpayCheckout(m.model_id);
+        }
+        card.appendChild(btn);
+        grid.appendChild(card);
+      }
+      modal.classList.remove("hidden");
+    }
+
+    document.getElementById("open-upgrade-btn").onclick = () => openUpgradeModal();
+    document.getElementById("close-upgrade-btn").onclick = () => document.getElementById("upgrade-modal").classList.add("hidden");
+    modelSelect.onchange = () => {
+      const chosen = modelSelect.value;
+      const spec = billingState?.models?.find((m) => m.model_id === chosen);
+      if (spec && !spec.unlocked) {
+        modelSelect.value = selectedModelId;
+        openUpgradeModal(`Upgrade to unlock ${spec.display_name}.`, spec.model_id);
+        return;
+      }
+      selectedModelId = chosen;
+    };
+
+    // Admin Dashboard Modal
+    const adminModal = document.getElementById("admin-modal");
+    const adminUsersList = document.getElementById("admin-users-list");
+    const adminOrdersList = document.getElementById("admin-orders-list");
+    const adminTabUsers = document.getElementById("admin-tab-users");
+    const adminTabOrders = document.getElementById("admin-tab-orders");
+
+    adminTabUsers.onclick = () => {
+      adminTabUsers.classList.add("active");
+      adminTabOrders.classList.remove("active");
+      adminUsersList.classList.remove("hidden");
+      adminOrdersList.classList.add("hidden");
+    };
+    adminTabOrders.onclick = () => {
+      adminTabOrders.classList.add("active");
+      adminTabUsers.classList.remove("active");
+      adminOrdersList.classList.remove("hidden");
+      adminUsersList.classList.add("hidden");
+    };
+
+    async function loadAdminDashboard() {
+      const res = await fetch("/api/admin/overview");
+      if (!res.ok) return;
+      const data = await res.json();
+      const s = data.summary;
+      document.getElementById("admin-stats").innerHTML = `
+        <div class="stat-card"><strong>${s.total_users}</strong><span>Users</span></div>
+        <div class="stat-card"><strong>${s.active_paid_subscriptions}</strong><span>Paid Plans</span></div>
+        <div class="stat-card"><strong>${s.paid_orders}</strong><span>Paid Orders</span></div>
+        <div class="stat-card"><strong>Rs.${s.revenue_inr}</strong><span>Revenue</span></div>
+        <div class="stat-card"><strong>${s.likes || 0} / ${s.dislikes || 0}</strong><span>Good / Bad</span></div>
+      `;
+
+      adminUsersList.innerHTML = "";
+      for (const u of data.users) {
+        const row = document.createElement("div");
+        row.className = "modal-row";
+        row.innerHTML = `<div><strong>${escapeHtml(u.name)}</strong><br/><span style="color:var(--muted);font-size:0.76rem;">${escapeHtml(u.email)}</span></div>`;
+
+        const controls = document.createElement("div");
+        controls.style.display = "flex";
+        controls.style.gap = "6px";
+
+        const roleSel = document.createElement("select");
+        roleSel.className = "model-select";
+        for (const r of ["user", "admin"]) {
+          const o = document.createElement("option");
+          o.value = r;
+          o.textContent = r;
+          if (r === u.role) o.selected = true;
+          roleSel.appendChild(o);
+        }
+        roleSel.onchange = async () => {
+          await fetch(`/api/admin/users/${u.user_id}/role`, {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ role: roleSel.value }),
+          });
+          loadAdminDashboard();
+        };
+
+        const planSel = document.createElement("select");
+        planSel.className = "model-select";
+        for (const pid of ["surya-mini", "surya-core", "surya-ultra"]) {
+          const o = document.createElement("option");
+          o.value = pid;
+          o.textContent = pid;
+          if (pid === u.plan_id) o.selected = true;
+          planSel.appendChild(o);
+        }
+        planSel.onchange = async () => {
+          await fetch(`/api/admin/users/${u.user_id}/plan`, {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ plan_id: planSel.value }),
+          });
+          loadAdminDashboard();
+          loadBillingState();
+        };
+
+        controls.append(roleSel, planSel);
+        row.appendChild(controls);
+        adminUsersList.appendChild(row);
+      }
+
+      adminOrdersList.innerHTML = (s.recent_orders || []).length
+        ? ""
+        : `<div style="color:var(--muted); font-size:0.86rem;">No Razorpay orders yet.</div>`;
+      for (const ord of s.recent_orders || []) {
+        const row = document.createElement("div");
+        row.className = "modal-row";
+        row.innerHTML = `<div><strong>${escapeHtml(ord.order_id)}</strong> (${escapeHtml(ord.plan_id)})<br/><span style="color:var(--muted);font-size:0.76rem;">Rs.${ord.amount_paise / 100} • ${escapeHtml(ord.status)}</span></div>`;
+        if (ord.status !== "paid") {
+          const syncBtn = document.createElement("button");
+          syncBtn.className = "logout-btn";
+          syncBtn.textContent = "Sync";
+          syncBtn.onclick = async () => {
+            await fetch(`/api/admin/orders/${ord.order_id}/sync`, { method: "POST" });
+            loadAdminDashboard();
+          };
+          row.appendChild(syncBtn);
+        }
+        adminOrdersList.appendChild(row);
+      }
+    }
+    const openAdminModal = () => { adminModal.classList.remove("hidden"); loadAdminDashboard(); };
+    document.getElementById("open-admin-btn").onclick = openAdminModal;
+    document.getElementById("header-admin-btn").onclick = openAdminModal;
+    document.getElementById("close-admin-btn").onclick = () => adminModal.classList.add("hidden");
+    document.getElementById("admin-backup-btn").onclick = () => {
+      window.open("/api/admin/backup", "_blank");
+      showToast("Downloading SQLite database backup...", "success");
+    };
+
+    document.addEventListener("keydown", (e) => {
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "k") {
+        e.preventDefault();
+        searchSessionsInput.focus();
+      } else if (e.altKey && e.key.toLowerCase() === "n") {
+        e.preventDefault();
+        startNewChat();
+      }
+    });
+
+    async function showAppScreen(user) {
+      currentUser = user;
+      authView.classList.add("hidden");
+      appView.classList.remove("hidden");
+      document.getElementById("user-name").textContent = user.name;
+      document.getElementById("user-email").textContent = user.email;
+      document.getElementById("user-avatar").textContent = user.name.trim()[0].toUpperCase();
+      const isAdmin = user.role === "admin";
+      document.getElementById("open-admin-btn").classList.toggle("hidden", !isAdmin);
+      document.getElementById("header-admin-btn").classList.toggle("hidden", !isAdmin);
+      renderWelcome();
+      await Promise.all([loadSessions(), loadBillingState()]);
+      messageInput.focus();
+    }
+
+    signupForm.onsubmit = async (e) => {
+      e.preventDefault();
+      clearAuthAlert();
+      const btn = document.getElementById("signup-btn");
+      btn.disabled = true;
+      try {
+        const email = document.getElementById("signup-email").value.trim();
+        const res = await fetch("/api/auth/signup", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            name: document.getElementById("signup-name").value.trim(),
+            email,
+            password: document.getElementById("signup-password").value,
+          }),
+        });
+        const data = await res.json();
+        if (!res.ok) throw new Error(data.detail || "Sign up failed.");
+
+        localStorage.setItem("surya_has_account", "1");
+        signupForm.reset();
+        if (data.requires_verification) {
+          authTabs.classList.add("hidden");
+          signupForm.classList.add("hidden");
+          loginForm.classList.add("hidden");
+          verifyEmailForm.classList.remove("hidden");
+          document.getElementById("verify-email-input").value = email;
+          showAuthAlert(data.message, "success");
+        } else {
+          document.getElementById("login-email").value = email;
+          document.getElementById("login-password").value = "";
+          switchAuthTab("login", true);
+          showAuthAlert("Account created! Please log in to open Surya AI.", "success");
+        }
+      } catch (err) {
+        showAuthAlert(err.message, "error");
+      } finally {
+        btn.disabled = false;
+      }
+    };
+
+    loginForm.onsubmit = async (e) => {
+      e.preventDefault();
+      clearAuthAlert();
+      const btn = document.getElementById("login-btn");
+      btn.disabled = true;
+      try {
+        const res = await fetch("/api/auth/login", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            email: document.getElementById("login-email").value.trim(),
+            password: document.getElementById("login-password").value,
+          }),
+        });
+        const data = await res.json();
+        if (!res.ok) throw new Error(data.detail || "Login failed.");
+        localStorage.setItem("surya_has_account", "1");
+        loginForm.reset();
+        await showAppScreen(data.user);
+      } catch (err) {
+        showAuthAlert(err.message, "error");
+      } finally {
+        btn.disabled = false;
+      }
+    };
+
+    resetForm.onsubmit = async (e) => {
+      e.preventDefault();
+      clearAuthAlert();
+      const email = document.getElementById("reset-email").value.trim();
+      const token = document.getElementById("reset-token").value.trim();
+      const newPw = document.getElementById("reset-new-pw").value;
+      if (!token) {
+        const res = await fetch("/api/auth/forgot-password", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ email }),
+        });
+        const data = await res.json();
+        showAuthAlert(data.message, "success");
+        return;
+      }
+      const res = await fetch("/api/auth/reset-password", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ token, new_password: newPw }),
+      });
+      const data = await res.json();
+      if (!res.ok) { showAuthAlert(data.detail || "Reset failed.", "error"); return; }
+      resetForm.reset();
+      switchAuthTab("login", true);
+      showAuthAlert("Password updated! Please log in with your new password.", "success");
+    };
+
+    document.getElementById("logout-btn").onclick = async () => {
+      await fetch("/api/auth/logout", { method: "POST" });
+      showAuthScreen();
+      switchAuthTab("login", true);
+      showAuthAlert("You have logged out safely.", "success");
+    };
+
+    document.getElementById("new-chat-btn").onclick = startNewChat;
+    document.getElementById("menu-btn").onclick = () => sidebar.classList.toggle("open");
+    searchSessionsInput.oninput = () => loadSessions();
+    document.getElementById("chat-form").onsubmit = (e) => { e.preventDefault(); sendMessage(); };
+
+    messageInput.addEventListener("input", () => {
+      messageInput.style.height = "auto";
+      messageInput.style.height = Math.min(messageInput.scrollHeight, 160) + "px";
+    });
+    messageInput.addEventListener("keydown", (e) => {
+      if (e.key === "Enter" && !e.shiftKey) {
+        e.preventDefault();
+        sendMessage();
+      }
+    });
+
+    verifyEmailForm.onsubmit = async (e) => {
+      e.preventDefault();
+      clearAuthAlert();
+      const email = document.getElementById("verify-email-input").value.trim();
+      const code = document.getElementById("verify-code-input").value.trim();
+      const res = await fetch("/api/auth/verify-email", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ email, code }),
+      });
+      const data = await res.json();
+      if (!res.ok) { showAuthAlert(data.detail || "Verification failed.", "error"); return; }
+      verifyEmailForm.classList.add("hidden");
+      document.getElementById("login-email").value = email;
+      switchAuthTab("login", true);
+      showAuthAlert(data.message, "success");
+    };
+
+    document.getElementById("resend-verify-btn").onclick = async () => {
+      const email = document.getElementById("verify-email-input").value.trim();
+      if (!email) return;
+      const res = await fetch("/api/auth/resend-verification", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ email }),
+      });
+      const data = await res.json();
+      showAuthAlert(data.message, "success");
+    };
+
+    document.getElementById("google-oauth-btn").onclick = () => {
+      window.location.href = "/api/auth/google/login";
+    };
+
+    async function bootstrap() {
+      try {
+        const healthRes = await fetch("/api/health");
+        if (healthRes.ok) {
+          const h = await healthRes.json();
+          document.getElementById("google-oauth-wrap").classList.toggle("hidden", h.google_oauth_configured !== "yes");
+        }
+        const res = await fetch("/api/auth/me");
+        if (!res.ok) { showAuthScreen(); return; }
+        const data = await res.json();
+        await showAppScreen(data.user);
+      } catch {
+        showAuthScreen();
+      }
+    }
+
+    bootstrap();
+
+    /* ================= 3D SOLAR SPHERE + PARTICLE FIELD & CARD TILT ================= */
+    (function initSurya3D() {
+      const reduced = window.matchMedia && window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+      const canvas = document.getElementById("surya-3d-canvas");
+      if (!canvas) return;
+      const ctx = canvas.getContext("2d");
+      if (!ctx) return;
+
+      let w = 0, h = 0, dpr = Math.min(window.devicePixelRatio || 1, 2);
+      let mx = 0, my = 0, tx = 0, ty = 0;
+
+      function resize() {
+        w = window.innerWidth;
+        h = window.innerHeight;
+        canvas.width = Math.floor(w * dpr);
+        canvas.height = Math.floor(h * dpr);
+        ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+      }
+      resize();
+      window.addEventListener("resize", resize);
+
+      // 3D particles + Fibonacci sphere vertices
+      const stars = Array.from({ length: 75 }, () => ({
+        x: (Math.random() - 0.5) * 2.2,
+        y: (Math.random() - 0.5) * 2.2,
+        z: Math.random() * 1.8 + 0.3,
+        r: Math.random() * 1.6 + 0.7,
+      }));
+      const spherePts = [];
+      const N = 64;
+      const golden = Math.PI * (3 - Math.sqrt(5));
+      for (let i = 0; i < N; i++) {
+        const y = 1 - (i / (N - 1)) * 2;
+        const rad = Math.sqrt(1 - y * y);
+        const theta = golden * i;
+        spherePts.push({ x: Math.cos(theta) * rad, y, z: Math.sin(theta) * rad });
+      }
+
+      window.addEventListener("mousemove", (e) => {
+        tx = (e.clientX / Math.max(1, w) - 0.5) * 2;
+        ty = (e.clientY / Math.max(1, h) - 0.5) * 2;
+      });
+
+      const authCard = document.getElementById("auth-card-3d");
+      if (authCard && !reduced) {
+        authCard.addEventListener("mousemove", (e) => {
+          const rect = authCard.getBoundingClientRect();
+          const rx = ((e.clientY - rect.top) / rect.height - 0.5) * -7;
+          const ry = ((e.clientX - rect.left) / rect.width - 0.5) * 7;
+          authCard.style.transform = `perspective(1000px) rotateX(${rx.toFixed(2)}deg) rotateY(${ry.toFixed(2)}deg)`;
+        });
+        authCard.addEventListener("mouseleave", () => {
+          authCard.style.transform = "perspective(1000px) rotateX(0deg) rotateY(0deg)";
+        });
+      }
+
+      let angle = 0;
+      function frame() {
+        ctx.clearRect(0, 0, w, h);
+        mx += (tx - mx) * 0.05;
+        my += (ty - my) * 0.05;
+        angle += reduced ? 0 : 0.0045;
+
+        // Ambient cosmic gradients
+        const g1 = ctx.createRadialGradient(w * 0.22 + mx * 40, h * 0.2 + my * 40, 10, w * 0.22, h * 0.2, Math.max(w, h) * 0.48);
+        g1.addColorStop(0, "rgba(56, 189, 248, 0.10)");
+        g1.addColorStop(1, "rgba(14, 17, 23, 0)");
+        ctx.fillStyle = g1;
+        ctx.fillRect(0, 0, w, h);
+
+        const g2 = ctx.createRadialGradient(w * 0.8 - mx * 30, h * 0.78 - my * 30, 10, w * 0.8, h * 0.78, Math.max(w, h) * 0.42);
+        g2.addColorStop(0, "rgba(167, 139, 250, 0.09)");
+        g2.addColorStop(1, "rgba(14, 17, 23, 0)");
+        ctx.fillStyle = g2;
+        ctx.fillRect(0, 0, w, h);
+
+        // Project 3D starfield
+        const projectedStars = [];
+        for (const s of stars) {
+          if (!reduced) {
+            s.z -= 0.0012;
+            if (s.z < 0.25) s.z = 2.1;
+          }
+          const scale = 360 / s.z;
+          const sx = w * 0.5 + (s.x + mx * 0.08) * scale;
+          const sy = h * 0.5 + (s.y + my * 0.08) * scale;
+          const alpha = Math.max(0.08, Math.min(0.65, 1.1 - s.z * 0.45));
+          ctx.fillStyle = `rgba(148, 197, 253, ${alpha.toFixed(2)})`;
+          ctx.beginPath();
+          ctx.arc(sx, sy, s.r, 0, Math.PI * 2);
+          ctx.fill();
+          projectedStars.push({ sx, sy, alpha });
+        }
+
+        // Subtle constellation lines
+        ctx.lineWidth = 0.6;
+        for (let i = 0; i < projectedStars.length; i++) {
+          for (let j = i + 1; j < projectedStars.length; j++) {
+            const dx = projectedStars[i].sx - projectedStars[j].sx;
+            const dy = projectedStars[i].sy - projectedStars[j].sy;
+            const dist = dx * dx + dy * dy;
+            if (dist < 11000) {
+              ctx.strokeStyle = `rgba(96, 165, 250, ${(0.08 * (1 - dist / 11000)).toFixed(3)})`;
+              ctx.beginPath();
+              ctx.moveTo(projectedStars[i].sx, projectedStars[i].sy);
+              ctx.lineTo(projectedStars[j].sx, projectedStars[j].sy);
+              ctx.stroke();
+            }
+          }
+        }
+
+        // Rotating 3D Surya Core Sphere on right background
+        const cx = w * 0.78 - mx * 18;
+        const cy = h * 0.48 - my * 18;
+        const radius = Math.min(w, h) * 0.22;
+        const cosY = Math.cos(angle + mx * 0.4), sinY = Math.sin(angle + mx * 0.4);
+        const cosX = Math.cos(0.35 + my * 0.35), sinX = Math.sin(0.35 + my * 0.35);
+
+        const pts2d = spherePts.map((p) => {
+          const x1 = p.x * cosY - p.z * sinY;
+          const z1 = p.x * sinY + p.z * cosY;
+          const y2 = p.y * cosX - z1 * sinX;
+          const z2 = p.y * sinX + z1 * cosX;
+          const persp = 2.6 / (2.6 - z2 * 0.8);
+          return { x: cx + x1 * radius * persp, y: cy + y2 * radius * persp, z: z2 };
+        });
+
+        for (let i = 0; i < pts2d.length; i++) {
+          const a = pts2d[i];
+          for (let j = i + 1; j < pts2d.length; j++) {
+            const b = pts2d[j];
+            const d2 = (a.x - b.x) ** 2 + (a.y - b.y) ** 2;
+            if (d2 < (radius * 0.52) ** 2) {
+              const depth = Math.max(0.03, (a.z + b.z + 2) * 0.04);
+              ctx.strokeStyle = `rgba(147, 197, 253, ${depth.toFixed(3)})`;
+              ctx.beginPath();
+              ctx.moveTo(a.x, a.y);
+              ctx.lineTo(b.x, b.y);
+              ctx.stroke();
+            }
+          }
+          const dotAlpha = Math.max(0.12, (a.z + 1.2) * 0.22);
+          ctx.fillStyle = a.z > 0.25 ? `rgba(251, 191, 36, ${dotAlpha.toFixed(2)})` : `rgba(96, 165, 250, ${dotAlpha.toFixed(2)})`;
+          ctx.beginPath();
+          ctx.arc(a.x, a.y, a.z > 0 ? 2.1 : 1.3, 0, Math.PI * 2);
+          ctx.fill();
+        }
+
+        if (!reduced) requestAnimationFrame(frame);
+      }
+      frame();
+    })();
+  </script>
+</body>
+</html>

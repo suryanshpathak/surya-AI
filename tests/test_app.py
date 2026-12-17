@@ -1,0 +1,730 @@
+import hashlib
+import hmac
+import io
+import json
+import zipfile
+from pathlib import Path
+from fastapi.testclient import TestClient
+from langchain_core.messages import AIMessage
+
+from app.agent import ProjectAgent
+from app.auth import UserStore
+from app.billing import BillingStore
+from app.config import Settings
+from app.ratelimit import SlidingWindowLimiter
+from app.server import create_app
+from app.tools import (
+    active_user_id,
+    calculate,
+    fetch_webpage,
+    list_notes,
+    read_note,
+    run_python_code,
+    save_note,
+)
+
+
+class FakeChatModel:
+    """Deterministic test double simulating multi-turn topic-aware replies with usage metadata."""
+
+    def __init__(self) -> None:
+        self.calls: list[list] = []
+
+    def bind_tools(self, _tools):
+        return self
+
+    def invoke(self, messages):
+        self.calls.append(messages)
+        system_text = messages[0].content
+        history_count = len([m for m in messages[1:] if m.type == "human"])
+        last_user = messages[-1].content
+        if isinstance(last_user, list):
+            last_user = " ".join(b.get("text", "[img]") for b in last_user if isinstance(b, dict))
+        return AIMessage(
+            content=f"turn={history_count}|sys={system_text}|reply_to={last_user}",
+            usage_metadata={"input_tokens": 10, "output_tokens": 5, "total_tokens": 15},
+        )
+
+
+def make_test_settings(tmp_path: Path, free_limit: int = 15, admin_email: str = "") -> Settings:
+    notes_dir = tmp_path / "notes"
+    uploads_dir = tmp_path / "uploads"
+    notes_dir.mkdir(parents=True, exist_ok=True)
+    uploads_dir.mkdir(parents=True, exist_ok=True)
+    return Settings(
+        google_api_key="test-key",
+        gemini_model="gemini-3.5-flash-lite",
+        model_engines={
+            "surya-mini": "gemini-3.5-flash-lite",
+            "surya-core": "gemini-3.5-flash-lite",
+            "surya-ultra": "gemini-3.5-flash-lite",
+        },
+        auth_secret="test-auth-secret-1234567890",
+        db_path=tmp_path / "test_chat.db",
+        notes_dir=notes_dir,
+        uploads_dir=uploads_dir,
+        allowed_origins=("http://127.0.0.1:8000",),
+        cookie_secure=False,
+        free_message_limit=free_limit,
+        razorpay_key_id="",
+        razorpay_key_secret="",
+        razorpay_webhook_secret="",
+        admin_email=admin_email,
+        smtp_host="",
+        smtp_port=587,
+        smtp_user="",
+        smtp_pass="",
+        smtp_from="",
+        support_email="support@surya-ai.local",
+        max_recent_messages=24,
+    )
+
+
+def test_tools_user_isolated_notes_python_and_ssrf(tmp_path: Path, monkeypatch) -> None:
+    monkeypatch.setattr("app.tools.NOTES_DIR", tmp_path / "notes")
+
+    assert calculate.invoke({"expression": "12 * (4 + 3)"}) == "84"
+    assert "6" in run_python_code.invoke({"code": "print(sum([1, 2, 3]))"})
+    assert "Blocked URL" in fetch_webpage.invoke({"url": "http://127.0.0.1:8000/api/health"})
+
+    tok_a = active_user_id.set("user-a")
+    try:
+        assert "Saved note" in save_note.invoke({"title": "Roadmap", "content": "User A secret"})
+        assert read_note.invoke({"title": "Roadmap"}) == "User A secret"
+        assert "roadmap" in list_notes.invoke({})
+    finally:
+        active_user_id.reset(tok_a)
+
+    tok_b = active_user_id.set("user-b")
+    try:
+        assert "No note found" in read_note.invoke({"title": "Roadmap"})
+        assert list_notes.invoke({}) == "No notes saved yet."
+    finally:
+        active_user_id.reset(tok_b)
+
+
+def test_rate_limiter() -> None:
+    limiter = SlidingWindowLimiter(max_requests=2, window_seconds=60)
+    assert limiter.allow("k1")[0] is True
+    assert limiter.allow("k1")[0] is True
+    allowed, retry = limiter.allow("k1")
+    assert allowed is False
+    assert retry >= 1
+
+
+def test_persistent_memory_and_cross_chat_facts(tmp_path: Path) -> None:
+    settings = make_test_settings(tmp_path)
+
+    agent1 = ProjectAgent(settings=settings, llm=FakeChatModel())
+    agent1.memories.add_memory("u1", "Prefers concise Python examples")
+    reply1 = agent1.chat(session_id="proj-1", message="First message", topic="FastAPI", user_id="u1")
+    assert "turn=1" in reply1
+    assert "Prefers concise Python examples" in reply1
+    agent1.close()
+
+    agent2 = ProjectAgent(settings=settings, llm=FakeChatModel())
+    reply2 = agent2.chat(session_id="proj-1", message="Follow up", topic="FastAPI", user_id="u1")
+    assert "turn=2" in reply2
+    assert len(agent2.get_history("proj-1")) == 4
+    agent2.close()
+
+
+def test_full_auth_rag_streaming_export_reset_and_isolation(tmp_path: Path, monkeypatch) -> None:
+    settings = make_test_settings(tmp_path)
+    agent = ProjectAgent(settings=settings, llm=FakeChatModel())
+    users = UserStore(settings.db_path)
+    app = create_app(custom_agent=agent, custom_settings=settings, custom_user_store=users)
+
+    sent_tokens: list[str] = []
+
+    def _capture_email(_settings, _to_email: str, token: str) -> bool:
+        sent_tokens.append(token)
+        return True
+
+    monkeypatch.setattr("app.server.send_password_reset_email", _capture_email)
+
+    with TestClient(app) as client:
+        assert client.get("/").status_code == 200
+        assert client.get("/api/health").json()["name"] == "Surya AI"
+        assert client.get("/api/auth/me").status_code == 401
+        assert client.post("/api/chat", json={"message": "Hello"}).status_code == 401
+
+        # Sign up + Log in User A
+        assert client.post(
+            "/api/auth/signup",
+            json={"name": "Alice", "email": "Alice@example.com", "password": "Password123"},
+        ).status_code == 201
+        assert client.post(
+            "/api/auth/login",
+            json={"email": "alice@example.com", "password": "Password123"},
+        ).status_code == 200
+
+        # Upload & search private RAG document
+        upload_res = client.post(
+            "/api/documents",
+            files={"file": ("project_spec.txt", b"Surya AI uses SQLite and LangGraph for memory.", "text/plain")},
+        )
+        assert upload_res.status_code == 201
+        doc_id = upload_res.json()["document"]["doc_id"]
+        assert len(client.get("/api/documents").json()["documents"]) == 1
+        matches = agent.documents.search("alice", "SQLite")
+        assert matches == []  # stored under Alice's real user_id, not literal "alice"
+
+        me = client.get("/api/auth/me").json()["user"]
+        real_matches = agent.documents.search(me["user_id"], "LangGraph")
+        assert len(real_matches) == 1
+        assert "project_spec.txt" == real_matches[0]["filename"]
+
+        # Cross-chat memory & usage endpoints
+        mem_res = client.post("/api/memories", json={"fact": "User works on Surya AI"})
+        assert mem_res.status_code == 201
+        mem_id = mem_res.json()["memory"]["memory_id"]
+        assert len(client.get("/api/memories").json()["memories"]) == 1
+
+        # Stream chat via SSE
+        with client.stream("POST", "/api/chat/stream", json={"message": "Stream hello", "topic": "RAG"}) as s_resp:
+            assert s_resp.status_code == 200
+            raw_stream = "".join(s_resp.iter_text())
+        events = [json.loads(line[6:]) for line in raw_stream.splitlines() if line.startswith("data: ")]
+        done_evt = [e for e in events if e["type"] == "done"][-1]
+        sid = done_evt["session_id"]
+        assert "User works on Surya AI" in done_evt["reply"]
+
+        # Rename, search, export, regenerate, and usage
+        assert client.patch(f"/api/sessions/{sid}", json={"title": "RAG Study"}).status_code == 200
+        assert len(client.get("/api/sessions?q=RAG").json()["sessions"]) == 1
+        export_res = client.get(f"/api/sessions/{sid}/export")
+        assert export_res.status_code == 200
+        assert "# RAG Study" in export_res.text
+
+        regen_res = client.post(f"/api/sessions/{sid}/regenerate")
+        assert regen_res.status_code == 200
+        assert "turn=1" in regen_res.json()["reply"]
+
+        usage = client.get("/api/usage").json()["usage"]
+        assert usage["requests"] >= 2
+        assert usage["total_tokens"] >= 30
+
+        # User B isolation check (documents, memories, sessions)
+        with TestClient(app) as client_b:
+            assert client_b.post(
+                "/api/auth/signup",
+                json={"name": "Bob", "email": "bob@example.com", "password": "Password123"},
+            ).status_code == 201
+            assert client_b.post(
+                "/api/auth/login",
+                json={"email": "bob@example.com", "password": "Password123"},
+            ).status_code == 200
+            assert client_b.get("/api/documents").json()["documents"] == []
+            assert client_b.get("/api/memories").json()["memories"] == []
+            assert client_b.delete(f"/api/documents/{doc_id}").status_code == 404
+            assert client_b.delete(f"/api/memories/{mem_id}").status_code == 404
+            assert client_b.get(f"/api/sessions/{sid}").status_code == 404
+
+        # Password reset flow (never leaks reset_token in HTTP response)
+        forgot = client.post("/api/auth/forgot-password", json={"email": "alice@example.com"}).json()
+        assert "reset_token" not in forgot
+        assert len(sent_tokens) == 1
+        assert client.post(
+            "/api/auth/reset-password",
+            json={"token": sent_tokens[0], "new_password": "NewPassword456"},
+        ).status_code == 200
+        assert client.post(
+            "/api/auth/login",
+            json={"email": "alice@example.com", "password": "NewPassword456"},
+        ).status_code == 200
+
+        # Cleanup
+        assert client.delete(f"/api/documents/{doc_id}").status_code == 200
+        assert client.delete(f"/api/memories/{mem_id}").status_code == 200
+        assert client.delete(f"/api/sessions/{sid}").status_code == 200
+        assert client.post("/api/auth/logout").status_code == 200
+
+    users.close()
+    agent.close()
+
+
+def test_surya_models_quota_restriction_and_razorpay_upgrade(tmp_path: Path, monkeypatch) -> None:
+    settings = make_test_settings(tmp_path, free_limit=2)
+    agent = ProjectAgent(settings=settings, llm=FakeChatModel())
+    users = UserStore(settings.db_path)
+    billing = BillingStore(settings)
+    app = create_app(
+        custom_agent=agent,
+        custom_settings=settings,
+        custom_user_store=users,
+        custom_billing_store=billing,
+    )
+
+    with TestClient(app) as client:
+        assert client.post(
+            "/api/auth/signup",
+            json={"name": "Pay User", "email": "pay@example.com", "password": "Password123"},
+        ).status_code == 201
+        assert client.post(
+            "/api/auth/login",
+            json={"email": "pay@example.com", "password": "Password123"},
+        ).status_code == 200
+
+        plans = client.get("/api/billing/plans").json()
+        assert [m["model_id"] for m in plans["models"]] == ["surya-mini", "surya-core", "surya-ultra"]
+        assert plans["subscription"]["tier"] == "free"
+        assert plans["razorpay_configured"] is False
+
+        # Locked paid model rejected with 402
+        locked = client.post("/api/chat", json={"message": "Hi", "model_id": "surya-core"})
+        assert locked.status_code == 402
+        assert locked.json()["code"] == "MODEL_LOCKED"
+
+        # Vision on free tier rejected with 402
+        vision_locked = client.post(
+            "/api/chat",
+            json={
+                "message": "Describe image",
+                "model_id": "surya-mini",
+                "images": [{"mime_type": "image/png", "data": "AAAA"}],
+            },
+        )
+        assert vision_locked.status_code == 402
+        assert vision_locked.json()["code"] == "VISION_LOCKED"
+
+        # Use up 2 free messages, 3rd triggers QUOTA_EXCEEDED
+        assert client.post("/api/chat", json={"message": "Msg 1", "model_id": "surya-mini"}).status_code == 200
+        assert client.post("/api/chat", json={"message": "Msg 2", "model_id": "surya-mini"}).status_code == 200
+        quota_hit = client.post("/api/chat", json={"message": "Msg 3", "model_id": "surya-mini"})
+        assert quota_hit.status_code == 402
+        assert quota_hit.json()["code"] == "QUOTA_EXCEEDED"
+
+        # Without Razorpay keys configured, create-order refuses fake upgrades with 503
+        unconfigured = client.post("/api/billing/create-order", json={"plan_id": "surya-core"})
+        assert unconfigured.status_code == 503
+
+        # Configure real Razorpay keys and mock Razorpay Orders API response
+        rzp_secret = "rzp_test_secret_abc"
+        wh_secret = "rzp_wh_secret_xyz"
+        billing.settings = Settings(
+            **{
+                **settings.__dict__,
+                "razorpay_key_id": "rzp_test_key_123",
+                "razorpay_key_secret": rzp_secret,
+                "razorpay_webhook_secret": wh_secret,
+            }
+        )
+
+        class _MockRzpResp:
+            def raise_for_status(self):
+                return None
+
+            def json(self):
+                return {"id": "order_rzp_core_001"}
+
+        def _mock_post(_self, url, **_kwargs):
+            assert url == "https://api.razorpay.com/v1/orders"
+            return _MockRzpResp()
+
+        monkeypatch.setattr("app.billing.httpx.Client.post", _mock_post)
+
+        order = client.post("/api/billing/create-order", json={"plan_id": "surya-core"}).json()
+        assert order["order_id"] == "order_rzp_core_001"
+        assert order["amount"] == 29900
+        assert order["currency"] == "INR"
+
+        # Reject bad signature
+        bad_sig = client.post(
+            "/api/billing/verify-payment",
+            json={
+                "razorpay_order_id": "order_rzp_core_001",
+                "razorpay_payment_id": "pay_rzp_111",
+                "razorpay_signature": "bad_signature",
+            },
+        )
+        assert bad_sig.status_code == 400
+
+        # Accept valid Razorpay HMAC-SHA256 signature -> unlocks Surya Core + vision
+        valid_sig = hmac.new(
+            rzp_secret.encode("utf-8"),
+            b"order_rzp_core_001|pay_rzp_111",
+            hashlib.sha256,
+        ).hexdigest()
+        good_sig = client.post(
+            "/api/billing/verify-payment",
+            json={
+                "razorpay_order_id": "order_rzp_core_001",
+                "razorpay_payment_id": "pay_rzp_111",
+                "razorpay_signature": valid_sig,
+            },
+        )
+        assert good_sig.status_code == 200
+        assert good_sig.json()["subscription"]["plan_id"] == "surya-core"
+
+        ok_core = client.post(
+            "/api/chat",
+            json={
+                "message": "Now using Surya Core with image",
+                "model_id": "surya-core",
+                "images": [{"mime_type": "image/png", "data": "AAAA"}],
+            },
+        )
+        assert ok_core.status_code == 200
+        assert "Surya Core" in ok_core.json()["reply"]
+
+        # Test Razorpay Webhook upgrading to Surya Ultra
+        me = client.get("/api/auth/me").json()["user"]
+        billing._conn.execute(
+            "INSERT INTO payment_orders (order_id, user_id, plan_id, amount_paise, currency, mode, status, created_at) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+            ("order_rzp_ultra_002", me["user_id"], "surya-ultra", 79900, "INR", "razorpay", "created", "2026-12-17T00:00:00+00:00"),
+        )
+        billing._conn.commit()
+
+        wh_payload = json.dumps(
+            {
+                "event": "payment.captured",
+                "payload": {"payment": {"entity": {"id": "pay_rzp_222", "order_id": "order_rzp_ultra_002"}}},
+            }
+        ).encode("utf-8")
+        wh_sig = hmac.new(wh_secret.encode("utf-8"), wh_payload, hashlib.sha256).hexdigest()
+
+        assert client.post(
+            "/api/billing/webhook",
+            content=wh_payload,
+            headers={"X-Razorpay-Signature": "wrong"},
+        ).status_code == 400
+        wh_ok = client.post(
+            "/api/billing/webhook",
+            content=wh_payload,
+            headers={"X-Razorpay-Signature": wh_sig},
+        )
+        assert wh_ok.status_code == 200
+        assert wh_ok.json()["status"] == "activated"
+        assert client.get("/api/billing/plans").json()["subscription"]["plan_id"] == "surya-ultra"
+
+        # Verify expired subscription automatically locks paid model again
+        billing._conn.execute(
+            "UPDATE user_subscriptions SET expires_at = ? WHERE user_id = ?",
+            ("2020-01-01T00:00:00+00:00", me["user_id"]),
+        )
+        billing._conn.commit()
+        expired_check = client.post("/api/chat", json={"message": "Expired?", "model_id": "surya-ultra"})
+        assert expired_check.status_code == 402
+        assert expired_check.json()["code"] == "MODEL_LOCKED"
+
+    billing.close()
+    users.close()
+    agent.close()
+
+
+def test_xlsx_vector_rag_share_and_feedback(tmp_path: Path, monkeypatch) -> None:
+    settings = make_test_settings(tmp_path, admin_email="admin@example.com")
+    agent = ProjectAgent(settings=settings, llm=FakeChatModel())
+    users = UserStore(settings.db_path, admin_email=settings.admin_email)
+    billing = BillingStore(settings)
+    app = create_app(
+        custom_agent=agent,
+        custom_settings=settings,
+        custom_user_store=users,
+        custom_billing_store=billing,
+    )
+
+    with TestClient(app) as client:
+        assert client.post(
+            "/api/auth/signup",
+            json={"name": "Admin", "email": "admin@example.com", "password": "Password123"},
+        ).status_code == 201
+        assert client.post(
+            "/api/auth/login",
+            json={"email": "admin@example.com", "password": "Password123"},
+        ).status_code == 200
+
+        # Upload minimal .xlsx file and verify sqlite-vec hybrid retrieval
+        xlsx_buf = io.BytesIO()
+        with zipfile.ZipFile(xlsx_buf, "w") as zf:
+            zf.writestr(
+                "xl/sharedStrings.xml",
+                '<?xml version="1.0" encoding="UTF-8"?>'
+                '<sst xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">'
+                "<si><t>QuarterlyRevenue</t></si><si><t>950000</t></si>"
+                "</sst>",
+            )
+            zf.writestr(
+                "xl/worksheets/sheet1.xml",
+                '<?xml version="1.0" encoding="UTF-8"?>'
+                '<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">'
+                '<sheetData><row><c t="s"><v>0</v></c><c t="s"><v>1</v></c></row></sheetData>'
+                "</worksheet>",
+            )
+        assert agent.documents._vec_enabled is True
+        up_xlsx = client.post(
+            "/api/documents",
+            files={
+                "file": (
+                    "metrics.xlsx",
+                    xlsx_buf.getvalue(),
+                    "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                )
+            },
+        )
+        assert up_xlsx.status_code == 201
+        me = client.get("/api/auth/me").json()["user"]
+        found = agent.documents.search(me["user_id"], "QuarterlyRevenue")
+        assert len(found) == 1
+        assert "950000" in found[0]["content"]
+
+        # Chat + feedback + shareable read-only link
+        chat_res = client.post("/api/chat", json={"message": "Summarize revenue", "topic": "Finance"})
+        assert chat_res.status_code == 200
+        sid = chat_res.json()["session_id"]
+
+        fb = client.post(f"/api/sessions/{sid}/feedback", json={"message_index": 0, "rating": 1})
+        assert fb.status_code == 200
+        detail = client.get(f"/api/sessions/{sid}").json()
+        assert detail["feedback"] == {"0": 1}
+
+        ov = client.get("/api/admin/overview").json()
+        assert ov["summary"]["likes"] == 1
+        assert ov["summary"]["dislikes"] == 0
+
+        share = client.post(f"/api/sessions/{sid}/share").json()
+        with TestClient(app) as anon_client:
+            public_page = anon_client.get(share["share_url"])
+            assert public_page.status_code == 200
+            assert "Summarize revenue" in public_page.text
+
+        assert client.delete(f"/api/sessions/{sid}/share").status_code == 200
+        assert client.get(share["share_url"]).status_code == 404
+
+    billing.close()
+    users.close()
+    agent.close()
+
+
+def test_email_verification_and_google_oauth(tmp_path: Path, monkeypatch) -> None:
+    base = make_test_settings(tmp_path)
+    settings = Settings(
+        **{
+            **base.__dict__,
+            "require_email_verification": True,
+            "google_client_id": "gid-123",
+            "google_client_secret": "gsec-456",
+            "google_redirect_uri": "http://127.0.0.1:8000/api/auth/google/callback",
+        }
+    )
+    agent = ProjectAgent(settings=settings, llm=FakeChatModel())
+    users = UserStore(
+        settings.db_path,
+        admin_email=settings.admin_email,
+        require_email_verification=True,
+    )
+    billing = BillingStore(settings)
+    app = create_app(
+        custom_agent=agent,
+        custom_settings=settings,
+        custom_user_store=users,
+        custom_billing_store=billing,
+    )
+
+    codes: list[str] = []
+    monkeypatch.setattr(
+        "app.server.send_verification_email",
+        lambda _s, _to, code: codes.append(code) or True,
+    )
+
+    with TestClient(app) as client:
+        assert client.get("/api/health").json()["google_oauth_configured"] == "yes"
+
+        su = client.post(
+            "/api/auth/signup",
+            json={"name": "Verify User", "email": "verify@example.com", "password": "Password123"},
+        )
+        assert su.status_code == 201
+        assert su.json()["requires_verification"] is True
+        assert len(codes) == 1
+
+        # Blocked before verifying email
+        assert client.post(
+            "/api/auth/login",
+            json={"email": "verify@example.com", "password": "Password123"},
+        ).status_code == 403
+
+        # Verify code then login succeeds
+        assert client.post(
+            "/api/auth/verify-email",
+            json={"email": "verify@example.com", "code": codes[0]},
+        ).status_code == 200
+        assert client.post(
+            "/api/auth/login",
+            json={"email": "verify@example.com", "password": "Password123"},
+        ).status_code == 200
+
+        # Google OAuth redirect & callback
+        with TestClient(app) as oauth_client:
+            start = oauth_client.get("/api/auth/google/login", follow_redirects=False)
+            assert start.status_code == 302
+            state_cookie = oauth_client.cookies.get("surya_oauth_state")
+            assert state_cookie
+
+            class _MockResp:
+                def __init__(self, data):
+                    self._data = data
+
+                def raise_for_status(self):
+                    return None
+
+                def json(self):
+                    return self._data
+
+            monkeypatch.setattr(
+                "app.server.httpx.Client.post",
+                lambda _s, _u, **_k: _MockResp({"access_token": "google-tok"}),
+            )
+            monkeypatch.setattr(
+                "app.server.httpx.Client.get",
+                lambda _s, _u, **_k: _MockResp({"email": "guser@example.com", "name": "Google User"}),
+            )
+
+            cb = oauth_client.get(
+                f"/api/auth/google/callback?code=authcode&state={state_cookie}",
+                follow_redirects=False,
+            )
+            assert cb.status_code == 302
+            me = oauth_client.get("/api/auth/me")
+            assert me.status_code == 200
+            assert me.json()["user"]["email"] == "guser@example.com"
+
+    billing.close()
+    users.close()
+    agent.close()
+
+
+def test_admin_dashboard_docx_rag_policies_and_order_sync(tmp_path: Path, monkeypatch) -> None:
+    settings = make_test_settings(tmp_path, admin_email="boss@example.com")
+    agent = ProjectAgent(settings=settings, llm=FakeChatModel())
+    users = UserStore(settings.db_path, admin_email=settings.admin_email)
+    billing = BillingStore(settings)
+    app = create_app(
+        custom_agent=agent,
+        custom_settings=settings,
+        custom_user_store=users,
+        custom_billing_store=billing,
+    )
+
+    with TestClient(app) as client:
+        # Compliance policy pages, security headers & robots.txt
+        robots = client.get("/robots.txt")
+        assert robots.status_code == 200
+        assert "Disallow: /api/" in robots.text
+        assert robots.headers.get("X-Content-Type-Options") == "nosniff"
+        assert robots.headers.get("X-Frame-Options") == "DENY"
+
+        for path in ("/policies/terms", "/policies/privacy", "/policies/refund", "/policies/contact"):
+            resp = client.get(path)
+            assert resp.status_code == 200
+            assert "Surya AI" in resp.text
+
+        # Regular user signup/login -> blocked from /api/admin/*
+        assert client.post(
+            "/api/auth/signup",
+            json={"name": "Regular", "email": "reg@example.com", "password": "Password123"},
+        ).status_code == 201
+        assert client.post(
+            "/api/auth/login",
+            json={"email": "reg@example.com", "password": "Password123"},
+        ).status_code == 200
+        assert client.get("/api/admin/overview").status_code == 403
+        assert client.post("/api/admin/backup").status_code == 403
+
+        # Upload a .docx file and search it
+        docx_buf = io.BytesIO()
+        with zipfile.ZipFile(docx_buf, "w") as zf:
+            zf.writestr(
+                "word/document.xml",
+                '<?xml version="1.0" encoding="UTF-8"?>'
+                '<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">'
+                "<w:body><w:p><w:r><w:t>Surya DOCX specification key is TITAN-42.</w:t></w:r></w:p></w:body>"
+                "</w:document>",
+            )
+        up = client.post(
+            "/api/documents",
+            files={
+                "file": (
+                    "spec.docx",
+                    docx_buf.getvalue(),
+                    "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+                )
+            },
+        )
+        assert up.status_code == 201
+        reg_me = client.get("/api/auth/me").json()["user"]
+        assert agent.documents.search(reg_me["user_id"], "TITAN-42")[0]["filename"] == "spec.docx"
+
+        # Persona selection reflected in system prompt
+        persona_reply = client.post(
+            "/api/chat",
+            json={"message": "Write helper", "persona": "coder"},
+        )
+        assert persona_reply.status_code == 200
+        assert "senior software engineer persona" in persona_reply.json()["reply"]
+
+        # Test server-to-server Razorpay order sync recovery
+        billing.settings = Settings(
+            **{
+                **settings.__dict__,
+                "razorpay_key_id": "rzp_test_key_123",
+                "razorpay_key_secret": "rzp_test_secret_abc",
+            }
+        )
+        billing._conn.execute(
+            "INSERT INTO payment_orders (order_id, user_id, plan_id, amount_paise, currency, mode, status, created_at) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+            ("order_sync_001", reg_me["user_id"], "surya-core", 29900, "INR", "razorpay", "created", "2026-12-17T00:00:00+00:00"),
+        )
+        billing._conn.commit()
+
+        class _MockPaymentsResp:
+            def raise_for_status(self):
+                return None
+
+            def json(self):
+                return {"items": [{"id": "pay_sync_999", "status": "captured", "amount": 29900, "currency": "INR"}]}
+
+        monkeypatch.setattr("app.billing.httpx.Client.get", lambda _s, _u, **_k: _MockPaymentsResp())
+        synced = client.post("/api/billing/orders/order_sync_001/sync")
+        assert synced.status_code == 200
+        assert synced.json()["status"] == "paid"
+        assert synced.json()["subscription"]["plan_id"] == "surya-core"
+
+        # Admin signup/login -> manages users and grants Surya Ultra
+        with TestClient(app) as admin_client:
+            assert admin_client.post(
+                "/api/auth/signup",
+                json={"name": "Boss", "email": "boss@example.com", "password": "Password123"},
+            ).status_code == 201
+            login_admin = admin_client.post(
+                "/api/auth/login",
+                json={"email": "boss@example.com", "password": "Password123"},
+            )
+            assert login_admin.status_code == 200
+            assert login_admin.json()["user"]["role"] == "admin"
+
+            ov = admin_client.get("/api/admin/overview")
+            assert ov.status_code == 200
+            assert ov.json()["summary"]["total_users"] == 2
+            assert ov.json()["summary"]["revenue_inr"] == 299
+
+            grant = admin_client.post(
+                f"/api/admin/users/{reg_me['user_id']}/plan",
+                json={"plan_id": "surya-ultra"},
+            )
+            assert grant.status_code == 200
+            assert grant.json()["subscription"]["plan_id"] == "surya-ultra"
+
+            bk = admin_client.post("/api/admin/backup")
+            assert bk.status_code == 200
+            assert bk.json()["size_bytes"] > 0
+            dl = admin_client.get("/api/admin/backup")
+            assert dl.status_code == 200
+            assert dl.content.startswith(b"SQLite format 3")
+
+    billing.close()
+    users.close()
+    agent.close()

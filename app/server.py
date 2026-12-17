@@ -1,0 +1,1079 @@
+import html
+import json
+import secrets
+from contextlib import asynccontextmanager
+from pathlib import Path
+from urllib.parse import urlencode
+from uuid import uuid4
+import httpx
+from fastapi import Depends, FastAPI, File, HTTPException, Query, Request, Response, UploadFile, status
+from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import (
+    FileResponse,
+    HTMLResponse,
+    JSONResponse,
+    PlainTextResponse,
+    RedirectResponse,
+    StreamingResponse,
+)
+from pydantic import BaseModel, Field
+
+from app.agent import ProjectAgent
+from app.auth import (
+    DuplicateEmailError,
+    EmailNotVerifiedError,
+    UserStore,
+    create_access_token,
+    verify_access_token,
+)
+from app.billing import BillingStore, RazorpayNotConfiguredError, UpgradeRequiredError
+from app.config import AI_NAME, PERSONAS, Settings, load_settings
+from app.email_service import send_password_reset_email, send_verification_email
+from app.memory import create_sqlite_backup
+from app.models import DEFAULT_MODEL_ID, SURYA_MODELS, plan_allows_model
+from app.ratelimit import SlidingWindowLimiter
+
+STATIC_DIR = Path(__file__).resolve().parent / "static"
+SESSION_COOKIE_NAME = "surya_session"
+ALLOWED_IMAGE_MIMES = {"image/png", "image/jpeg", "image/webp", "image/gif"}
+
+
+class SignUpRequest(BaseModel):
+    name: str = Field(..., min_length=2, max_length=60)
+    email: str = Field(..., min_length=5, max_length=120)
+    password: str = Field(..., min_length=8, max_length=128)
+
+
+class LoginRequest(BaseModel):
+    email: str = Field(..., min_length=5, max_length=120)
+    password: str = Field(..., min_length=1, max_length=128)
+
+
+class ForgotPasswordRequest(BaseModel):
+    email: str = Field(..., min_length=5, max_length=120)
+
+
+class ResetPasswordRequest(BaseModel):
+    token: str = Field(..., min_length=10, max_length=200)
+    new_password: str = Field(..., min_length=8, max_length=128)
+
+
+class ImageInput(BaseModel):
+    mime_type: str
+    data: str
+
+
+class ChatRequest(BaseModel):
+    message: str = Field(..., min_length=1, description="User message to send to Surya AI.")
+    session_id: str | None = Field(default=None, description="Existing chat session ID.")
+    topic: str | None = Field(default=None, description="Optional topic to lock replies onto.")
+    model_id: str = Field(default=DEFAULT_MODEL_ID, description="Selected Surya AI model ID.")
+    persona: str = Field(default="default", description="Optional response persona.")
+    images: list[ImageInput] | None = Field(default=None, description="Optional base64 images.")
+    rewind_last: bool = Field(default=False, description="Rewind last turn before sending.")
+
+
+class RenameSessionRequest(BaseModel):
+    title: str = Field(..., min_length=1, max_length=80)
+
+
+class MemoryRequest(BaseModel):
+    fact: str = Field(..., min_length=2, max_length=300)
+
+
+class CreateOrderRequest(BaseModel):
+    plan_id: str = Field(..., description="Target Surya AI paid model/plan ID.")
+
+
+class VerifyPaymentRequest(BaseModel):
+    razorpay_order_id: str
+    razorpay_payment_id: str
+    razorpay_signature: str
+
+
+class AdminPlanUpdateRequest(BaseModel):
+    plan_id: str
+
+
+class VerifyEmailRequest(BaseModel):
+    email: str = Field(..., min_length=5, max_length=120)
+    code: str = Field(..., min_length=6, max_length=12)
+
+
+class ResendVerificationRequest(BaseModel):
+    email: str = Field(..., min_length=5, max_length=120)
+
+
+class FeedbackRequest(BaseModel):
+    message_index: int = Field(..., ge=0)
+    rating: int = Field(...)
+
+
+class AdminRoleUpdateRequest(BaseModel):
+    role: str
+
+
+class ChatResponse(BaseModel):
+    session_id: str
+    topic: str
+    model_id: str
+    reply: str
+
+
+def _extract_token(request: Request) -> str | None:
+    auth_header = request.headers.get("Authorization", "")
+    if auth_header.lower().startswith("bearer "):
+        token = auth_header[7:].strip()
+        if token:
+            return token
+    cookie_token = request.cookies.get(SESSION_COOKIE_NAME)
+    return cookie_token.strip() if cookie_token else None
+
+
+def _validate_images(images: list[ImageInput] | None) -> list[dict[str, str]] | None:
+    if not images:
+        return None
+    if len(images) > 3:
+        raise HTTPException(status_code=400, detail="Maximum 3 images per message.")
+    validated = []
+    for img in images:
+        if img.mime_type not in ALLOWED_IMAGE_MIMES:
+            raise HTTPException(status_code=400, detail=f"Unsupported image type: {img.mime_type}")
+        if len(img.data) > 6_000_000:
+            raise HTTPException(status_code=400, detail="Image size exceeds 4 MB limit.")
+        validated.append({"mime_type": img.mime_type, "data": img.data})
+    return validated
+
+
+def _render_policy_page(title: str, body_html: str) -> HTMLResponse:
+    safe_title = html.escape(title)
+    page = f"""<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>{safe_title} — {AI_NAME}</title>
+  <style>
+    body {{ font-family: system-ui, -apple-system, sans-serif; background:#0e1117; color:#e2e8f0; margin:0; padding:32px 16px; line-height:1.65; }}
+    main {{ max-width:760px; margin:0 auto; background:#131720; border:1px solid #2a3346; border-radius:16px; padding:28px; }}
+    h1 {{ margin-top:0; color:#93c5fd; }}
+    h2 {{ color:#cbd5e1; margin-top:22px; font-size:1.05rem; }}
+    a {{ color:#60a5fa; }}
+    nav {{ margin-top:24px; padding-top:14px; border-top:1px solid #2a3346; display:flex; gap:14px; flex-wrap:wrap; font-size:0.88rem; }}
+  </style>
+</head>
+<body>
+  <main>
+    <h1>{safe_title}</h1>
+    {body_html}
+    <nav>
+      <a href="/">Back to {AI_NAME}</a>
+      <a href="/policies/terms">Terms &amp; Conditions</a>
+      <a href="/policies/privacy">Privacy Policy</a>
+      <a href="/policies/refund">Refund &amp; Cancellation</a>
+      <a href="/policies/contact">Contact Us</a>
+    </nav>
+  </main>
+</body>
+</html>"""
+    return HTMLResponse(page)
+
+
+def create_app(
+    custom_agent: ProjectAgent | None = None,
+    custom_settings: Settings | None = None,
+    custom_user_store: UserStore | None = None,
+    custom_billing_store: BillingStore | None = None,
+) -> FastAPI:
+    """Create the Surya AI FastAPI application with auth, admin, Razorpay, RAG, and streaming."""
+    settings = custom_settings or load_settings()
+    login_limiter = SlidingWindowLimiter(max_requests=15, window_seconds=60)
+    chat_limiter = SlidingWindowLimiter(max_requests=40, window_seconds=60)
+
+    @asynccontextmanager
+    async def lifespan(app: FastAPI):
+        agent = custom_agent or ProjectAgent(settings)
+        users = custom_user_store or UserStore(
+            settings.db_path,
+            admin_email=settings.admin_email,
+            require_email_verification=settings.require_email_verification,
+        )
+        billing = custom_billing_store or BillingStore(settings)
+        app.state.agent = agent
+        app.state.users = users
+        app.state.billing = billing
+        app.state.settings = settings
+        try:
+            yield
+        finally:
+            if custom_agent is None:
+                agent.close()
+            if custom_user_store is None:
+                users.close()
+            if custom_billing_store is None:
+                billing.close()
+
+    app = FastAPI(title=AI_NAME, version="5.0.0", lifespan=lifespan)
+
+    @app.exception_handler(UpgradeRequiredError)
+    async def upgrade_required_handler(_request: Request, exc: UpgradeRequiredError):
+        return JSONResponse(
+            status_code=status.HTTP_402_PAYMENT_REQUIRED,
+            content={
+                "detail": exc.message,
+                "code": exc.code,
+                "required_plan": exc.required_plan,
+            },
+        )
+
+    app.add_middleware(
+        CORSMiddleware,
+        allow_origins=list(settings.allowed_origins),
+        allow_credentials=True,
+        allow_methods=["*"],
+        allow_headers=["*"],
+    )
+
+    @app.middleware("http")
+    async def add_security_headers(request: Request, call_next):
+        response = await call_next(request)
+        response.headers.setdefault("X-Content-Type-Options", "nosniff")
+        response.headers.setdefault("X-Frame-Options", "DENY")
+        response.headers.setdefault("Referrer-Policy", "strict-origin-when-cross-origin")
+        return response
+
+    def get_current_user(request: Request) -> dict[str, str]:
+        token = _extract_token(request)
+        if not token:
+            raise HTTPException(
+                status_code=status.HTTP_401_UNAUTHORIZED,
+                detail="Authentication required. Please log in.",
+            )
+        payload = verify_access_token(token, app.state.settings.auth_secret)
+        if not payload or "sub" not in payload:
+            raise HTTPException(
+                status_code=status.HTTP_401_UNAUTHORIZED,
+                detail="Session expired or invalid. Please log in again.",
+            )
+        user = app.state.users.get_user_by_id(payload["sub"])
+        if not user:
+            raise HTTPException(
+                status_code=status.HTTP_401_UNAUTHORIZED,
+                detail="User account not found. Please sign up or log in.",
+            )
+        return user
+
+    def require_admin(current_user: dict[str, str] = Depends(get_current_user)) -> dict[str, str]:
+        if current_user.get("role") != "admin":
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Administrator privileges required.",
+            )
+        return current_user
+
+    def _enforce_rate_limit(limiter: SlidingWindowLimiter, key: str) -> None:
+        allowed, retry_after = limiter.allow(key)
+        if not allowed:
+            raise HTTPException(
+                status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+                detail=f"Rate limit exceeded. Try again in {retry_after}s.",
+                headers={"Retry-After": str(retry_after)},
+            )
+
+    def _prepare_chat_turn(
+        payload: ChatRequest,
+        user: dict[str, str],
+    ) -> tuple[str, str, str, str, list[dict[str, str]] | None]:
+        agent: ProjectAgent = app.state.agent
+        billing: BillingStore = app.state.billing
+
+        if custom_agent is None and not app.state.settings.google_api_key:
+            raise HTTPException(status_code=500, detail="API key is not configured in .env.")
+
+        _enforce_rate_limit(chat_limiter, f"chat:{user['user_id']}")
+        images = _validate_images(payload.images)
+
+        usage_summary = agent.usage.get_user_summary(user["user_id"])
+        try:
+            spec = billing.check_chat_access(
+                user_id=user["user_id"],
+                model_id=payload.model_id,
+                requests_used=usage_summary["requests"],
+                has_images=bool(images),
+            )
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+        session_id = (payload.session_id or "").strip() or uuid4().hex[:12]
+        existing_any = agent.sessions.get_session(session_id)
+        if existing_any is not None and existing_any["user_id"] != user["user_id"]:
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="You do not have access to this chat session.",
+            )
+
+        if payload.rewind_last and existing_any is not None:
+            agent.rewind_last_turn(session_id)
+
+        topic = (
+            payload.topic.strip()
+            if payload.topic is not None
+            else (existing_any["topic"] if existing_any else "")
+        )
+        persona = payload.persona if payload.persona in PERSONAS else "default"
+        return session_id, topic, spec.model_id, persona, images
+
+    @app.get("/", include_in_schema=False)
+    def serve_ui() -> FileResponse:
+        return FileResponse(STATIC_DIR / "index.html")
+
+    @app.get("/robots.txt", include_in_schema=False)
+    def robots_txt() -> PlainTextResponse:
+        return PlainTextResponse("User-agent: *\nAllow: /\nAllow: /policies/\nDisallow: /api/\n")
+
+    @app.get("/api/health")
+    def health() -> dict[str, str]:
+        return {
+            "status": "ok",
+            "name": AI_NAME,
+            "api_key_configured": "yes" if app.state.settings.google_api_key else "no",
+            "google_oauth_configured": (
+                "yes"
+                if (app.state.settings.google_client_id and app.state.settings.google_client_secret)
+                else "no"
+            ),
+            "require_email_verification": (
+                "yes" if app.state.settings.require_email_verification else "no"
+            ),
+        }
+
+    # ================= RAZORPAY COMPLIANCE POLICY PAGES =================
+
+    @app.get("/policies/terms", include_in_schema=False)
+    def policy_terms() -> HTMLResponse:
+        return _render_policy_page(
+            "Terms & Conditions",
+            "<p>By signing up for and using Surya AI, you agree to use the service lawfully and responsibly.</p>"
+            "<h2>Subscriptions &amp; Pricing</h2>"
+            "<p>Surya Mini is free. Surya Core (Rs.299 / 30 days) and Surya Ultra (Rs.799 / 30 days) are optional paid upgrades billed in INR via Razorpay.</p>"
+            "<h2>Acceptable Use</h2>"
+            "<p>Users must not abuse API rate limits, attempt unauthorized access, or upload unlawful content.</p>",
+        )
+
+    @app.get("/policies/privacy", include_in_schema=False)
+    def policy_privacy() -> HTMLResponse:
+        return _render_policy_page(
+            "Privacy Policy",
+            "<p>Surya AI collects only your name, email address, securely hashed password, chat sessions, uploaded documents, and payment order references required to provide the service.</p>"
+            "<h2>Data Isolation</h2>"
+            "<p>Your chats, notes, memories, and uploaded documents are isolated per user account. Payment card/UPI details are handled directly by Razorpay and never stored on Surya AI servers.</p>",
+        )
+
+    @app.get("/policies/refund", include_in_schema=False)
+    def policy_refund() -> HTMLResponse:
+        support = html.escape(app.state.settings.support_email)
+        return _render_policy_page(
+            "Refund & Cancellation Policy",
+            "<p>Paid Surya AI plans (Surya Core and Surya Ultra) are 30-day non-auto-renewing passes.</p>"
+            "<h2>Refunds</h2>"
+            f"<p>If a payment was debited but your plan did not activate, or in case of duplicate charges, contact <strong>{support}</strong> with your Razorpay Order/Payment ID within 7 days for verification and refund processing (5-7 business days).</p>",
+        )
+
+    @app.get("/policies/contact", include_in_schema=False)
+    def policy_contact() -> HTMLResponse:
+        support = html.escape(app.state.settings.support_email)
+        return _render_policy_page(
+            "Contact Us",
+            f"<p>For account support, billing questions, or Razorpay payment inquiries, reach out to:</p>"
+            f"<p><strong>Support Email:</strong> {support}</p>"
+            "<p><strong>Service:</strong> Surya AI Conversational Platform</p>",
+        )
+
+    # ================= AUTHENTICATION =================
+
+    @app.post("/api/auth/signup", status_code=status.HTTP_201_CREATED)
+    def signup(payload: SignUpRequest) -> dict:
+        users: UserStore = app.state.users
+        try:
+            user = users.create_user(name=payload.name, email=payload.email, password=payload.password)
+        except DuplicateEmailError as exc:
+            raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc)) from exc
+        except ValueError as exc:
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
+
+        if app.state.settings.require_email_verification:
+            code = users.create_email_verification(user["email"])
+            if code:
+                send_verification_email(app.state.settings, user["email"], code)
+            return {
+                "message": "Account created! Check your email for the 6-digit verification code before logging in.",
+                "requires_verification": True,
+                "user": user,
+            }
+        return {
+            "message": "Account created successfully. Please log in to continue.",
+            "requires_verification": False,
+            "user": user,
+        }
+
+    @app.post("/api/auth/verify-email")
+    def verify_email(payload: VerifyEmailRequest) -> dict[str, str]:
+        if not app.state.users.verify_email_code(payload.email, payload.code):
+            raise HTTPException(status_code=400, detail="Verification code is invalid or expired.")
+        return {"message": "Email verified! You can now log in."}
+
+    @app.post("/api/auth/resend-verification")
+    def resend_verification(payload: ResendVerificationRequest) -> dict[str, str]:
+        code = app.state.users.create_email_verification(payload.email)
+        if code:
+            send_verification_email(app.state.settings, payload.email.strip().lower(), code)
+        return {"message": "If an account exists for that email, a new verification code was sent."}
+
+    @app.post("/api/auth/login")
+    def login(payload: LoginRequest, request: Request, response: Response) -> dict:
+        client_host = request.client.host if request.client else "unknown"
+        _enforce_rate_limit(login_limiter, f"login:{client_host}")
+
+        users: UserStore = app.state.users
+        try:
+            user = users.authenticate(email=payload.email, password=payload.password)
+        except EmailNotVerifiedError as exc:
+            raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=str(exc)) from exc
+        if not user:
+            raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid email or password.")
+
+        token = create_access_token(
+            user_id=user["user_id"],
+            email=user["email"],
+            secret=app.state.settings.auth_secret,
+        )
+        response.set_cookie(
+            key=SESSION_COOKIE_NAME,
+            value=token,
+            httponly=True,
+            samesite="lax",
+            secure=app.state.settings.cookie_secure,
+            max_age=86400 * 7,
+            path="/",
+        )
+        return {"user": user, "access_token": token}
+
+    @app.get("/api/auth/google/login")
+    def google_login() -> RedirectResponse:
+        s = app.state.settings
+        if not s.google_client_id or not s.google_client_secret:
+            raise HTTPException(
+                status_code=503,
+                detail="Google OAuth is not configured. Set GOOGLE_CLIENT_ID and GOOGLE_CLIENT_SECRET in .env.",
+            )
+        state = secrets.token_urlsafe(24)
+        params = urlencode(
+            {
+                "client_id": s.google_client_id,
+                "redirect_uri": s.google_redirect_uri,
+                "response_type": "code",
+                "scope": "openid email profile",
+                "state": state,
+                "access_type": "online",
+                "prompt": "select_account",
+            }
+        )
+        resp = RedirectResponse(f"https://accounts.google.com/o/oauth2/v2/auth?{params}", status_code=302)
+        resp.set_cookie(
+            key="surya_oauth_state",
+            value=state,
+            httponly=True,
+            samesite="lax",
+            secure=s.cookie_secure,
+            max_age=600,
+            path="/",
+        )
+        return resp
+
+    @app.get("/api/auth/google/callback")
+    def google_callback(request: Request, code: str = "", state: str = "") -> RedirectResponse:
+        s = app.state.settings
+        if not s.google_client_id or not s.google_client_secret:
+            raise HTTPException(status_code=503, detail="Google OAuth is not configured.")
+        expected_state = request.cookies.get("surya_oauth_state", "")
+        if not code or not state or not expected_state or state != expected_state:
+            raise HTTPException(status_code=400, detail="Invalid OAuth state or authorization code.")
+
+        with httpx.Client(timeout=15.0) as client:
+            token_resp = client.post(
+                "https://oauth2.googleapis.com/token",
+                data={
+                    "code": code,
+                    "client_id": s.google_client_id,
+                    "client_secret": s.google_client_secret,
+                    "redirect_uri": s.google_redirect_uri,
+                    "grant_type": "authorization_code",
+                },
+            )
+            token_resp.raise_for_status()
+            access_token = token_resp.json().get("access_token", "")
+            user_resp = client.get(
+                "https://openidconnect.googleapis.com/v1/userinfo",
+                headers={"Authorization": f"Bearer {access_token}"},
+            )
+            user_resp.raise_for_status()
+            profile = user_resp.json()
+
+        email = profile.get("email", "")
+        if not email:
+            raise HTTPException(status_code=400, detail="Google account did not provide an email address.")
+
+        user = app.state.users.upsert_oauth_user(name=profile.get("name", ""), email=email)
+        jwt_token = create_access_token(
+            user_id=user["user_id"],
+            email=user["email"],
+            secret=s.auth_secret,
+        )
+        resp = RedirectResponse("/", status_code=302)
+        resp.delete_cookie("surya_oauth_state", path="/")
+        resp.set_cookie(
+            key=SESSION_COOKIE_NAME,
+            value=jwt_token,
+            httponly=True,
+            samesite="lax",
+            secure=s.cookie_secure,
+            max_age=86400 * 7,
+            path="/",
+        )
+        return resp
+
+    @app.post("/api/auth/logout")
+    def logout(response: Response) -> dict[str, str]:
+        response.delete_cookie(key=SESSION_COOKIE_NAME, path="/")
+        return {"status": "logged_out"}
+
+    @app.post("/api/auth/forgot-password")
+    def forgot_password(payload: ForgotPasswordRequest) -> dict[str, str]:
+        token = app.state.users.create_password_reset(payload.email)
+        if token:
+            send_password_reset_email(app.state.settings, payload.email.strip().lower(), token)
+        return {
+            "message": "If an account exists for that email, password reset instructions have been sent."
+        }
+
+    @app.post("/api/auth/reset-password")
+    def reset_password(payload: ResetPasswordRequest) -> dict[str, str]:
+        try:
+            ok = app.state.users.reset_password(payload.token, payload.new_password)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        if not ok:
+            raise HTTPException(status_code=400, detail="Reset token is invalid or expired.")
+        return {"message": "Password reset successfully. Please log in."}
+
+    @app.get("/api/auth/me")
+    def me(current_user: dict[str, str] = Depends(get_current_user)) -> dict:
+        return {"user": current_user}
+
+    # ================= MODELS, SUBSCRIPTIONS & RAZORPAY BILLING =================
+
+    @app.get("/api/billing/plans")
+    def billing_plans(current_user: dict[str, str] = Depends(get_current_user)) -> dict:
+        billing: BillingStore = app.state.billing
+        agent: ProjectAgent = app.state.agent
+        sub = billing.get_subscription(current_user["user_id"])
+        usage = agent.usage.get_user_summary(current_user["user_id"])
+
+        models_out = []
+        for spec in SURYA_MODELS.values():
+            msg_limit = (
+                app.state.settings.free_message_limit
+                if spec.tier == "free"
+                else spec.monthly_message_limit
+            )
+            models_out.append(
+                {
+                    "model_id": spec.model_id,
+                    "display_name": spec.display_name,
+                    "tier": spec.tier,
+                    "tagline": spec.tagline,
+                    "price_inr": spec.price_inr,
+                    "duration_days": spec.duration_days,
+                    "message_limit": msg_limit,
+                    "allow_vision": spec.allow_vision,
+                    "unlocked": plan_allows_model(sub["tier"], spec),
+                }
+            )
+
+        return {
+            "models": models_out,
+            "personas": [{"id": k, "label": v[0]} for k, v in PERSONAS.items()],
+            "subscription": sub,
+            "usage": usage,
+            "razorpay_configured": billing.razorpay_configured(),
+            "orders": billing.list_orders(current_user["user_id"]),
+        }
+
+    @app.post("/api/billing/create-order")
+    def create_order(
+        payload: CreateOrderRequest,
+        current_user: dict[str, str] = Depends(get_current_user),
+    ) -> dict:
+        billing: BillingStore = app.state.billing
+        try:
+            return billing.create_order(
+                user_id=current_user["user_id"],
+                user_email=current_user["email"],
+                user_name=current_user["name"],
+                plan_id=payload.plan_id,
+            )
+        except RazorpayNotConfiguredError as exc:
+            raise HTTPException(status_code=503, detail=str(exc)) from exc
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        except Exception as exc:
+            raise HTTPException(status_code=502, detail=f"Razorpay order creation failed: {exc}") from exc
+
+    @app.post("/api/billing/verify-payment")
+    def verify_payment(
+        payload: VerifyPaymentRequest,
+        current_user: dict[str, str] = Depends(get_current_user),
+    ) -> dict:
+        billing: BillingStore = app.state.billing
+        try:
+            sub = billing.verify_razorpay_payment(
+                user_id=current_user["user_id"],
+                order_id=payload.razorpay_order_id,
+                payment_id=payload.razorpay_payment_id,
+                signature=payload.razorpay_signature,
+            )
+        except RazorpayNotConfiguredError as exc:
+            raise HTTPException(status_code=503, detail=str(exc)) from exc
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        return {"status": "upgraded", "subscription": sub}
+
+    @app.post("/api/billing/orders/{order_id}/sync")
+    def sync_order(
+        order_id: str,
+        current_user: dict[str, str] = Depends(get_current_user),
+    ) -> dict:
+        billing: BillingStore = app.state.billing
+        try:
+            return billing.sync_order_status(user_id=current_user["user_id"], order_id=order_id)
+        except RazorpayNotConfiguredError as exc:
+            raise HTTPException(status_code=503, detail=str(exc)) from exc
+        except ValueError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+    @app.post("/api/billing/webhook")
+    async def razorpay_webhook(request: Request) -> dict[str, str]:
+        billing: BillingStore = app.state.billing
+        raw_body = await request.body()
+        sig = request.headers.get("X-Razorpay-Signature", "")
+        try:
+            return billing.handle_webhook(raw_body=raw_body, signature=sig)
+        except RazorpayNotConfiguredError as exc:
+            raise HTTPException(status_code=503, detail=str(exc)) from exc
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    # ================= ADMIN DASHBOARD =================
+
+    @app.get("/api/admin/overview")
+    def admin_overview(_admin: dict[str, str] = Depends(require_admin)) -> dict:
+        users: UserStore = app.state.users
+        billing: BillingStore = app.state.billing
+        agent: ProjectAgent = app.state.agent
+
+        user_rows = []
+        for u in users.list_users():
+            sub = billing.get_subscription(u["user_id"])
+            usage = agent.usage.get_user_summary(u["user_id"])
+            user_rows.append(
+                {
+                    **u,
+                    "plan_id": sub["plan_id"],
+                    "tier": sub["tier"],
+                    "requests": usage["requests"],
+                    "total_tokens": usage["total_tokens"],
+                }
+            )
+        return {
+            "summary": {
+                "total_users": len(user_rows),
+                **billing.admin_summary(),
+                **agent.feedback.admin_summary(),
+            },
+            "users": user_rows,
+        }
+
+    @app.post("/api/admin/orders/{order_id}/sync")
+    def admin_sync_order(
+        order_id: str,
+        _admin: dict[str, str] = Depends(require_admin),
+    ) -> dict:
+        billing: BillingStore = app.state.billing
+        row = billing._conn.execute(
+            "SELECT user_id FROM payment_orders WHERE order_id = ?", (order_id,)
+        ).fetchone()
+        if not row:
+            raise HTTPException(status_code=404, detail="Order not found.")
+        try:
+            return billing.sync_order_status(user_id=row["user_id"], order_id=order_id)
+        except RazorpayNotConfiguredError as exc:
+            raise HTTPException(status_code=503, detail=str(exc)) from exc
+
+    @app.post("/api/admin/users/{user_id}/plan")
+    def admin_update_plan(
+        user_id: str,
+        payload: AdminPlanUpdateRequest,
+        _admin: dict[str, str] = Depends(require_admin),
+    ) -> dict:
+        if not app.state.users.get_user_by_id(user_id):
+            raise HTTPException(status_code=404, detail="User not found.")
+        try:
+            sub = app.state.billing.activate_plan(user_id, payload.plan_id)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        return {"user_id": user_id, "subscription": sub}
+
+    @app.post("/api/admin/users/{user_id}/role")
+    def admin_update_role(
+        user_id: str,
+        payload: AdminRoleUpdateRequest,
+        _admin: dict[str, str] = Depends(require_admin),
+    ) -> dict[str, str]:
+        try:
+            updated = app.state.users.set_role(user_id, payload.role)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        if not updated:
+            raise HTTPException(status_code=404, detail="User not found.")
+        return {"user_id": user_id, "role": payload.role.strip().lower()}
+
+    @app.post("/api/admin/backup")
+    def admin_create_backup(_admin: dict[str, str] = Depends(require_admin)) -> dict:
+        backups_dir = app.state.settings.db_path.parent / "backups"
+        path = create_sqlite_backup(app.state.settings.db_path, backups_dir)
+        return {"filename": path.name, "size_bytes": path.stat().st_size}
+
+    @app.get("/api/admin/backup")
+    def admin_download_backup(_admin: dict[str, str] = Depends(require_admin)) -> FileResponse:
+        backups_dir = app.state.settings.db_path.parent / "backups"
+        path = create_sqlite_backup(app.state.settings.db_path, backups_dir)
+        return FileResponse(
+            path,
+            media_type="application/octet-stream",
+            filename=path.name,
+        )
+
+    # ================= SESSIONS & EXPORT =================
+
+    @app.get("/api/sessions")
+    def list_sessions(
+        q: str = Query(default="", max_length=80),
+        current_user: dict[str, str] = Depends(get_current_user),
+    ) -> dict[str, list[dict]]:
+        agent: ProjectAgent = app.state.agent
+        return {"sessions": agent.sessions.list_sessions(user_id=current_user["user_id"], query=q)}
+
+    @app.get("/api/sessions/{session_id}")
+    def get_session(
+        session_id: str,
+        current_user: dict[str, str] = Depends(get_current_user),
+    ) -> dict:
+        agent: ProjectAgent = app.state.agent
+        meta = agent.sessions.get_session(session_id, user_id=current_user["user_id"])
+        if meta is None:
+            raise HTTPException(status_code=404, detail="Session not found.")
+        return {
+            "session_id": session_id,
+            "title": meta["title"],
+            "topic": meta["topic"],
+            "messages": agent.get_history(session_id),
+            "feedback": agent.feedback.get_session_feedback(session_id, current_user["user_id"]),
+        }
+
+    @app.post("/api/sessions/{session_id}/feedback")
+    def submit_feedback(
+        session_id: str,
+        payload: FeedbackRequest,
+        current_user: dict[str, str] = Depends(get_current_user),
+    ) -> dict:
+        agent: ProjectAgent = app.state.agent
+        meta = agent.sessions.get_session(session_id, user_id=current_user["user_id"])
+        if meta is None:
+            raise HTTPException(status_code=404, detail="Session not found.")
+        try:
+            agent.feedback.set_feedback(
+                session_id=session_id,
+                user_id=current_user["user_id"],
+                message_index=payload.message_index,
+                rating=payload.rating,
+            )
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        return {"status": "saved", "message_index": payload.message_index, "rating": payload.rating}
+
+    @app.post("/api/sessions/{session_id}/share")
+    def share_session(
+        session_id: str,
+        current_user: dict[str, str] = Depends(get_current_user),
+    ) -> dict:
+        agent: ProjectAgent = app.state.agent
+        meta = agent.sessions.get_session(session_id, user_id=current_user["user_id"])
+        if meta is None:
+            raise HTTPException(status_code=404, detail="Session not found.")
+        share = agent.shares.create_or_get_share(
+            session_id=session_id,
+            user_id=current_user["user_id"],
+            title=meta["title"],
+            topic=meta["topic"],
+        )
+        return {"share_id": share["share_id"], "share_url": f"/share/{share['share_id']}"}
+
+    @app.delete("/api/sessions/{session_id}/share")
+    def unshare_session(
+        session_id: str,
+        current_user: dict[str, str] = Depends(get_current_user),
+    ) -> dict[str, str]:
+        agent: ProjectAgent = app.state.agent
+        agent.shares.delete_share(session_id, current_user["user_id"])
+        return {"status": "unshared"}
+
+    @app.get("/share/{share_id}", include_in_schema=False)
+    def view_shared_chat(share_id: str) -> HTMLResponse:
+        agent: ProjectAgent = app.state.agent
+        share = agent.shares.get_share(share_id)
+        if not share:
+            raise HTTPException(status_code=404, detail="Shared chat not found.")
+        messages = agent.get_history(share["session_id"])
+        blocks = []
+        for m in messages:
+            who = "User" if m["role"] == "user" else AI_NAME
+            cls = "user" if m["role"] == "user" else "ai"
+            blocks.append(
+                f'<div class="msg {cls}"><strong>{html.escape(who)}</strong><div>{html.escape(m["content"])}</div></div>'
+            )
+        topic_html = (
+            f'<p class="topic">Topic: {html.escape(share["topic"])}</p>' if share["topic"] else ""
+        )
+        page = f"""<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>{html.escape(share["title"])} — {AI_NAME}</title>
+  <style>
+    body {{ font-family: system-ui, -apple-system, sans-serif; background:#0e1117; color:#e2e8f0; margin:0; padding:28px 16px; }}
+    main {{ max-width:800px; margin:0 auto; }}
+    h1 {{ margin:0 0 6px; color:#93c5fd; }}
+    .topic {{ color:#94a3b8; margin:0 0 20px; font-size:0.9rem; }}
+    .msg {{ background:#131720; border:1px solid #2a3346; border-radius:12px; padding:14px 16px; margin-bottom:12px; white-space:pre-wrap; line-height:1.55; }}
+    .msg.user {{ background:#242c3d; }}
+    .msg strong {{ display:block; font-size:0.78rem; color:#60a5fa; margin-bottom:6px; text-transform:uppercase; }}
+    a {{ color:#60a5fa; }}
+  </style>
+</head>
+<body>
+  <main>
+    <h1>{html.escape(share["title"])}</h1>
+    {topic_html}
+    {''.join(blocks)}
+    <p style="margin-top:20px;font-size:0.86rem;"><a href="/">Open {AI_NAME}</a></p>
+  </main>
+</body>
+</html>"""
+        return HTMLResponse(page)
+
+    @app.patch("/api/sessions/{session_id}")
+    def rename_session(
+        session_id: str,
+        payload: RenameSessionRequest,
+        current_user: dict[str, str] = Depends(get_current_user),
+    ) -> dict[str, str]:
+        agent: ProjectAgent = app.state.agent
+        if not agent.sessions.rename_session(session_id, current_user["user_id"], payload.title):
+            raise HTTPException(status_code=404, detail="Session not found.")
+        return {"session_id": session_id, "title": payload.title.strip()[:80]}
+
+    @app.get("/api/sessions/{session_id}/export")
+    def export_session(
+        session_id: str,
+        current_user: dict[str, str] = Depends(get_current_user),
+    ) -> PlainTextResponse:
+        agent: ProjectAgent = app.state.agent
+        meta = agent.sessions.get_session(session_id, user_id=current_user["user_id"])
+        if meta is None:
+            raise HTTPException(status_code=404, detail="Session not found.")
+        messages = agent.get_history(session_id)
+        lines = [f"# {meta['title']}"]
+        if meta["topic"]:
+            lines.append(f"**Topic:** {meta['topic']}")
+        lines.append("")
+        for msg in messages:
+            speaker = "You" if msg["role"] == "user" else AI_NAME
+            lines.append(f"## {speaker}\n\n{msg['content']}\n")
+        return PlainTextResponse(
+            "\n".join(lines),
+            headers={"Content-Disposition": f'attachment; filename="surya-chat-{session_id}.md"'},
+        )
+
+    @app.delete("/api/sessions/{session_id}")
+    def delete_session(
+        session_id: str,
+        current_user: dict[str, str] = Depends(get_current_user),
+    ) -> dict[str, str]:
+        agent: ProjectAgent = app.state.agent
+        if not agent.sessions.delete_session(session_id, user_id=current_user["user_id"]):
+            raise HTTPException(status_code=404, detail="Session not found.")
+        return {"deleted": session_id}
+
+    @app.post("/api/sessions/{session_id}/regenerate", response_model=ChatResponse)
+    def regenerate_last(
+        session_id: str,
+        model_id: str = Query(default=DEFAULT_MODEL_ID),
+        persona: str = Query(default="default"),
+        current_user: dict[str, str] = Depends(get_current_user),
+    ) -> ChatResponse:
+        agent: ProjectAgent = app.state.agent
+        billing: BillingStore = app.state.billing
+        meta = agent.sessions.get_session(session_id, user_id=current_user["user_id"])
+        if meta is None:
+            raise HTTPException(status_code=404, detail="Session not found.")
+        usage_summary = agent.usage.get_user_summary(current_user["user_id"])
+        spec = billing.check_chat_access(
+            user_id=current_user["user_id"],
+            model_id=model_id,
+            requests_used=usage_summary["requests"],
+        )
+        last_prompt = agent.rewind_last_turn(session_id)
+        if not last_prompt:
+            raise HTTPException(status_code=400, detail="No previous message to regenerate.")
+        reply = agent.chat(
+            session_id=session_id,
+            message=last_prompt,
+            topic=meta["topic"],
+            user_id=current_user["user_id"],
+            model_id=spec.model_id,
+            persona=persona if persona in PERSONAS else "default",
+        )
+        return ChatResponse(session_id=session_id, topic=meta["topic"], model_id=spec.model_id, reply=reply)
+
+    # ================= CHAT & STREAMING =================
+
+    @app.post("/api/chat", response_model=ChatResponse)
+    def chat(
+        payload: ChatRequest,
+        current_user: dict[str, str] = Depends(get_current_user),
+    ) -> ChatResponse:
+        agent: ProjectAgent = app.state.agent
+        session_id, topic, model_id, persona, images = _prepare_chat_turn(payload, current_user)
+        reply = agent.chat(
+            session_id=session_id,
+            message=payload.message.strip(),
+            topic=topic,
+            user_id=current_user["user_id"],
+            images=images,
+            model_id=model_id,
+            persona=persona,
+        )
+        return ChatResponse(session_id=session_id, topic=topic, model_id=model_id, reply=reply)
+
+    @app.post("/api/chat/stream")
+    def chat_stream(
+        payload: ChatRequest,
+        current_user: dict[str, str] = Depends(get_current_user),
+    ) -> StreamingResponse:
+        agent: ProjectAgent = app.state.agent
+        session_id, topic, model_id, persona, images = _prepare_chat_turn(payload, current_user)
+
+        def event_stream():
+            try:
+                for event in agent.stream_chat(
+                    session_id=session_id,
+                    message=payload.message.strip(),
+                    topic=topic,
+                    user_id=current_user["user_id"],
+                    images=images,
+                    model_id=model_id,
+                    persona=persona,
+                ):
+                    yield f"data: {json.dumps(event)}\n\n"
+            except Exception as exc:
+                yield f"data: {json.dumps({'type': 'error', 'detail': str(exc)})}\n\n"
+
+        return StreamingResponse(event_stream(), media_type="text/event-stream")
+
+    # ================= DOCUMENTS (RAG) =================
+
+    @app.get("/api/documents")
+    def list_documents(current_user: dict[str, str] = Depends(get_current_user)) -> dict:
+        agent: ProjectAgent = app.state.agent
+        return {"documents": agent.documents.list_documents(current_user["user_id"])}
+
+    @app.post("/api/documents", status_code=status.HTTP_201_CREATED)
+    async def upload_document(
+        file: UploadFile = File(...),
+        current_user: dict[str, str] = Depends(get_current_user),
+    ) -> dict:
+        agent: ProjectAgent = app.state.agent
+        raw = await file.read()
+        try:
+            doc = agent.documents.add_document(
+                user_id=current_user["user_id"],
+                filename=file.filename or "upload.txt",
+                raw_bytes=raw,
+            )
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        return {"document": doc}
+
+    @app.delete("/api/documents/{doc_id}")
+    def delete_document(
+        doc_id: str,
+        current_user: dict[str, str] = Depends(get_current_user),
+    ) -> dict[str, str]:
+        agent: ProjectAgent = app.state.agent
+        if not agent.documents.delete_document(current_user["user_id"], doc_id):
+            raise HTTPException(status_code=404, detail="Document not found.")
+        return {"deleted": doc_id}
+
+    # ================= CROSS-CHAT MEMORIES & USAGE =================
+
+    @app.get("/api/memories")
+    def list_memories(current_user: dict[str, str] = Depends(get_current_user)) -> dict:
+        agent: ProjectAgent = app.state.agent
+        return {"memories": agent.memories.list_memories(current_user["user_id"])}
+
+    @app.post("/api/memories", status_code=status.HTTP_201_CREATED)
+    def add_memory(
+        payload: MemoryRequest,
+        current_user: dict[str, str] = Depends(get_current_user),
+    ) -> dict:
+        agent: ProjectAgent = app.state.agent
+        try:
+            mem = agent.memories.add_memory(current_user["user_id"], payload.fact)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        return {"memory": mem}
+
+    @app.delete("/api/memories/{memory_id}")
+    def delete_memory(
+        memory_id: str,
+        current_user: dict[str, str] = Depends(get_current_user),
+    ) -> dict[str, str]:
+        agent: ProjectAgent = app.state.agent
+        if not agent.memories.delete_memory(current_user["user_id"], memory_id):
+            raise HTTPException(status_code=404, detail="Memory not found.")
+        return {"deleted": memory_id}
+
+    @app.get("/api/usage")
+    def get_usage(current_user: dict[str, str] = Depends(get_current_user)) -> dict:
+        agent: ProjectAgent = app.state.agent
+        billing: BillingStore = app.state.billing
+        return {
+            "usage": agent.usage.get_user_summary(current_user["user_id"]),
+            "subscription": billing.get_subscription(current_user["user_id"]),
+        }
+
+    return app
+
+
+app = create_app()
