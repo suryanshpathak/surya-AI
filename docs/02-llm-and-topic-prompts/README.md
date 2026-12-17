@@ -1,47 +1,41 @@
-# Topic 2: Gemini LLM & Topic-Focused Prompts
+# Topic 2: LLM Engine, Personas & Topic-Focused Prompts
 
-This guide explains how your custom AI connects to Gemini and stays focused on the same topic across follow-up replies.
+This guide explains how **Surya AI** wires its decoupled model tiers, selects personas, and keeps replies focused on the same topic across follow-up turns.
 
 ---
 
-## Step 1 — Choosing and Swapping the Model
+## Step 1 — Model Tiers & Swappable Engine Configuration
 
-In [../../app/config.py](../../app/config.py), `Settings.gemini_model` reads `GEMINI_MODEL` from `.env` (defaulting to `gemini-3.5-flash-lite`).
+Surya AI exposes three original product tiers in [../../app/models.py](../../app/models.py):
+- `surya-mini` (**Surya Mini**, `free`)
+- `surya-core` (**Surya Core**, `plus`)
+- `surya-ultra` (**Surya Ultra**, `pro`)
 
-To switch models, update `.env` without changing Python code:
+In [../../app/config.py](../../app/config.py), `Settings.model_engines` reads `GEMINI_MODEL` (default `gemini-3.5-flash-lite`) plus optional per-tier overrides (`SURYA_MINI_ENGINE`, `SURYA_CORE_ENGINE`, `SURYA_ULTRA_ENGINE`) from `.env`, so you can point any Surya tier at another engine without exposing provider names in the UI or changing Python code.
 
-```env
-GEMINI_MODEL=gemini-3.5-flash-lite
-```
+In [../../app/agent.py](../../app/agent.py), `ProjectAgent._get_llm_for_model(model_id)` binds `CUSTOM_TOOLS` per tier and applies that tier's `temperature`.
 
-And in [../../app/agent.py](../../app/agent.py), `ProjectAgent.__init__` initializes:
+## Step 2 — Built-In Personas & System Prompt Construction
 
-```python
-base_llm = ChatGoogleGenerativeAI(
-    model=settings.gemini_model,
-    api_key=settings.google_api_key or None,
-)
-```
+[../../app/config.py](../../app/config.py) defines `DEFAULT_SYSTEM_PROMPT` (identifying the assistant as **Surya AI**, supporting clean Markdown and LaTeX `$...$` / `$$...$$` math) and five selectable `PERSONAS`:
+- `default` — **Balanced**
+- `coder` — **Coder** (senior software engineer focus, edge cases, tests)
+- `tutor` — **Study Tutor** (step-by-step explanations and analogies)
+- `writer` — **Writer** (editorial headings and structured prose)
+- `analyst` — **Analyst** (structured tables, pros/cons, next actions)
 
-## Step 2 — How Topic Continuity Works
+`build_system_prompt(topic="", persona="default", user_memories=None)` combines:
+1. `DEFAULT_SYSTEM_PROMPT`
+2. Selected persona instructions (`PERSONAS`)
+3. Active user memories saved across chats (`user_memories`)
+4. Topic-lock guidance when a non-empty `topic` is supplied so follow-up answers stay anchored to that subject.
 
-There are two layers keeping replies on the same topic:
+## Step 3 — Dynamic Context Trimming & System Injection
 
-1. **System Instruction (`build_system_prompt`)**:
-   - When `topic` is empty, `DEFAULT_SYSTEM_PROMPT` tells the AI to maintain continuity with conversation history and answer follow-ups in context.
-   - When `topic` is provided (e.g., `"Python backend"`), `build_system_prompt(topic)` adds a strict instruction telling the AI to keep replies grounded in that topic and steer off-topic questions back to it.
-2. **Dynamic System Message Injection**:
-   In `ProjectAgent._compile_graph()`, `SystemMessage` is prepended right before invoking the model:
-   ```python
-   system_msg = SystemMessage(content=state.get("system_prompt") or build_system_prompt())
-   reply = self._llm_with_tools.invoke([system_msg, *state["messages"]])
-   ```
-   Because `system_msg` is injected dynamically instead of stored inside `messages`, you can change the persona or topic at any time without breaking saved history.
-
-## Step 3 — Customizing the Personality for Your Project
-
-Edit `DEFAULT_SYSTEM_PROMPT` in [../../app/config.py](../../app/config.py) to give your LLM a custom identity, tone, or domain rules (for example: customer support bot, coding tutor, or project assistant).
+Inside `ProjectAgent._compile_graph()` ([../../app/agent.py](../../app/agent.py)):
+1. History is trimmed dynamically to each model tier's `max_context_messages` (`12` for Mini, `30` for Core, `60` for Ultra) while preserving complete tool-call/tool-result sequences.
+2. `SystemMessage` is prepended at runtime right before invoking the model rather than baked into saved checkpoint messages, allowing topic, persona, or memories to update seamlessly without corrupting chat history.
 
 ## Next Topic
 
-Proceed to [Topic 3: Persistent SQLite Chat Memory](../03-persistent-memory/README.md).
+Proceed to [Topic 3: Persistent Chat & Database Storage (PostgreSQL / SQLite)](../03-persistent-memory/README.md).

@@ -1,30 +1,33 @@
-# Topic 3: Persistent SQLite Chat Memory
+# Topic 3: Persistent Chat & Database Storage (PostgreSQL / SQLite)
 
-Unlike basic chatbots that forget everything when you close the terminal, this project saves every conversation thread in SQLite (`data/chat_history.db`).
+Unlike basic chatbots that forget everything on restart, **Surya AI** supports **permanent cloud PostgreSQL persistence** (via `DATABASE_URL` on Supabase / Neon / Render) with automatic **local SQLite WAL mode** fallback (`data/chat_history.db`).
 
 ---
 
-## Step 1 — How Memory Is Stored
+## Step 1 — Unified Database Layer (`app/db.py`)
 
-Memory has two parts inside [../../app/memory.py](../../app/memory.py):
+Implemented in [../../app/db.py](../../app/db.py):
+- **`Database` wrapper**: Automatically chooses PostgreSQL (`psycopg_pool.ConnectionPool`, `max_size=5`) when `DATABASE_URL` is configured, or SQLite (`WAL` mode + `NORMAL` sync) locally, normalizing `?sslmode=require` and translating `?` placeholders transparently.
+- **`create_checkpointer(db)`**: Creates LangGraph's `PostgresSaver` (pooled `max_size=3`, calling `.setup()`) on PostgreSQL or `SqliteSaver` on SQLite so full `AgentState` (`messages`, `system_prompt`, `model_id`) survives server restarts and redeploys.
 
-1. **LangGraph `SqliteSaver` (`create_sqlite_checkpointer`)**:
-   - Automatically saves the full `AgentState` (`messages` + `system_prompt`) keyed by `thread_id` (your `session_id`).
-   - Survives server restarts—reopen the same `session_id` and the AI remembers every earlier turn.
-2. **`SessionStore` (`chat_sessions` table)**:
-   - Stores human-readable metadata (`session_id`, `title`, `topic`, `updated_at`) so the sidebar UI and `GET /api/sessions` can list all conversations quickly.
+## Step 2 — Modular Persistence Stores (`app/memory.py`)
 
-## Step 2 — How Sessions Map to Topics
+[../../app/memory.py](../../app/memory.py) manages six domain stores using the shared `Database`:
 
-When you send a message via `ProjectAgent.chat(session_id, message, topic)`:
-- Passing the **same `session_id`** continues that conversation on the same topic.
-- Passing a **new `session_id`** starts a clean, isolated conversation.
-- Calling `SessionStore.delete_session(session_id)` removes both the session row and its LangGraph checkpoints.
+| Store | Table | Responsibility |
+| :--- | :--- | :--- |
+| `SessionStore` | `chat_sessions` | Stores `session_id`, `user_id`, `title`, `topic`, `updated_at`; supports create, search, rename, and deletion |
+| `MemoryStore` | `user_memories` | Stores cross-chat personal facts per user for system prompt injection |
+| `NoteStore` | `user_notes` | Stores user-scoped saved notes created by the agent's note tools |
+| `UsageStore` | `usage_logs` | Tracks per-user requests, model usage, and token statistics |
+| `ShareStore` | `shared_chats` | Generates public read-only snapshot links (`/share/{share_id}`) |
+| `FeedbackStore` | `message_feedback` | Saves user `up` / `down` ratings (`Good` / `Bad`) per reply |
 
-## Step 3 — Inspecting or Resetting Memory
+## Step 3 — Thread Lifecycle & Database Backups
 
-- To reset a single chat, click `x` next to it in the Web UI or call `DELETE /api/sessions/{session_id}`.
-- To wipe all saved chat history locally, stop the server and delete `data/chat_history.db` (it will be recreated automatically on next run).
+- Passing the same `session_id` continues that conversation thread in LangGraph; calling `SessionStore.delete_session(session_id, user_id)` deletes both session metadata and LangGraph checkpoints.
+- `rewind_last_turn()` supports editing a previous prompt or regenerating the last assistant reply cleanly in the active checkpoint.
+- Backups are supported via `export_json_backup(db)` (works for both PostgreSQL and SQLite, downloadable from the **Admin Dashboard**) and `create_sqlite_backup()` (`data/backups/`).
 
 ## Next Topic
 
