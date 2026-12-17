@@ -2,6 +2,7 @@ import sqlite3
 import threading
 from pathlib import Path
 from typing import Any
+from urllib.parse import quote, unquote
 
 import psycopg
 from psycopg.rows import dict_row
@@ -11,11 +12,33 @@ from langgraph.checkpoint.sqlite import SqliteSaver
 
 
 def normalize_postgres_url(url: str) -> str:
-    """Normalize postgres:// URLs to postgresql:// for psycopg."""
+    """Normalize postgres:// URLs, safely encode password characters (like '@'), and ensure SSL for cloud hosts."""
     cleaned = url.strip()
+    if not cleaned:
+        return ""
     if cleaned.startswith("postgres://"):
-        return "postgresql://" + cleaned[len("postgres://") :]
-    return cleaned
+        cleaned = "postgresql://" + cleaned[len("postgres://") :]
+    if not cleaned.startswith("postgresql://"):
+        return cleaned
+
+    rest = cleaned[len("postgresql://") :]
+    # Split path/query from authority
+    slash_idx = rest.find("/")
+    authority = rest[:slash_idx] if slash_idx != -1 else rest
+    suffix = rest[slash_idx:] if slash_idx != -1 else ""
+
+    if "@" in authority:
+        userinfo, hostport = authority.rsplit("@", 1)
+        if ":" in userinfo:
+            user, raw_pw = userinfo.split(":", 1)
+            encoded_pw = quote(unquote(raw_pw), safe="")
+            authority = f"{user}:{encoded_pw}@{hostport}"
+
+    normalized = f"postgresql://{authority}{suffix}"
+    if ("supabase.co" in normalized or "neon.tech" in normalized) and "sslmode=" not in normalized:
+        sep = "&" if "?" in normalized else "?"
+        normalized = f"{normalized}{sep}sslmode=require"
+    return normalized
 
 
 class Database:

@@ -734,6 +734,10 @@ def test_admin_dashboard_docx_rag_policies_and_order_sync(tmp_path: Path, monkey
 
 def test_db_notes_isolation_and_postgres_url_helper(tmp_path: Path) -> None:
     assert normalize_postgres_url("postgres://u:p@h/db") == "postgresql://u:p@h/db"
+    assert (
+        normalize_postgres_url("postgresql://postgres:pa@ss@db.demo.supabase.co:5432/postgres")
+        == "postgresql://postgres:pa%40ss@db.demo.supabase.co:5432/postgres?sslmode=require"
+    )
 
     notes = NoteStore(tmp_path / "notes.db")
     notes.save_note("u1", "todo", "Deploy Postgres")
