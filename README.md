@@ -2,6 +2,8 @@
 
 **Surya AI** is a full-stack conversational AI platform with Sign Up/Log In authentication, original multi-tier Surya models (`Surya Mini`, `Surya Core`, `Surya Ultra`), long-time usage restrictions, Razorpay Checkout upgrades, SSE streaming, private PDF/DOCX/XLSX RAG, web search, custom tools, and PostgreSQL/SQLite memory.
 
+**Live App:** [https://surya-ai-70d7.onrender.com](https://surya-ai-70d7.onrender.com)
+
 [![Deploy to Render](https://render.com/images/deploy-to-render-button.svg)](https://render.com/deploy?repo=https://github.com/suryanshpathak/surya-AI)
 
 > Every topic and every project role has its own separate `README.md` file below.
