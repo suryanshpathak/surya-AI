@@ -1,6 +1,8 @@
 import html
 import json
+import queue
 import secrets
+import threading
 from contextlib import asynccontextmanager
 from pathlib import Path
 from urllib.parse import urlencode
@@ -989,21 +991,48 @@ def create_app(
         session_id, topic, model_id, persona, images = _prepare_chat_turn(payload, current_user)
 
         def event_stream():
-            try:
-                for event in agent.stream_chat(
-                    session_id=session_id,
-                    message=payload.message.strip(),
-                    topic=topic,
-                    user_id=current_user["user_id"],
-                    images=images,
-                    model_id=model_id,
-                    persona=persona,
-                ):
-                    yield f"data: {json.dumps(event)}\n\n"
-            except Exception as exc:
-                yield f"data: {json.dumps({'type': 'error', 'detail': str(exc)})}\n\n"
+            events_q: queue.Queue[tuple[str, dict | str | None]] = queue.Queue()
+            sentinel = object()
 
-        return StreamingResponse(event_stream(), media_type="text/event-stream")
+            def _produce() -> None:
+                try:
+                    for event in agent.stream_chat(
+                        session_id=session_id,
+                        message=payload.message.strip(),
+                        topic=topic,
+                        user_id=current_user["user_id"],
+                        images=images,
+                        model_id=model_id,
+                        persona=persona,
+                    ):
+                        events_q.put(("event", event))
+                except Exception as exc:
+                    events_q.put(("error", str(exc)))
+                finally:
+                    events_q.put(("end", None))
+
+            yield f"data: {json.dumps({'type': 'status', 'text': 'Processing your request...'})}\n\n"
+            worker = threading.Thread(target=_produce, daemon=True)
+            worker.start()
+            while True:
+                try:
+                    kind, data = events_q.get(timeout=8.0)
+                except queue.Empty:
+                    yield f"data: {json.dumps({'type': 'heartbeat', 'text': 'Still processing...'})}\n\n"
+                    continue
+                if kind == "event":
+                    yield f"data: {json.dumps(data)}\n\n"
+                elif kind == "error":
+                    yield f"data: {json.dumps({'type': 'error', 'detail': data})}\n\n"
+                elif kind == "end":
+                    _ = sentinel
+                    break
+
+        return StreamingResponse(
+            event_stream(),
+            media_type="text/event-stream",
+            headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
+        )
 
     # ================= DOCUMENTS (RAG) =================
 
@@ -1027,6 +1056,11 @@ def create_app(
             )
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
+        except Exception as exc:
+            raise HTTPException(
+                status_code=400,
+                detail=f"Could not scan and index document: {exc}",
+            ) from exc
         return {"document": doc}
 
     @app.delete("/api/documents/{doc_id}")
@@ -1038,6 +1072,52 @@ def create_app(
         if not agent.documents.delete_document(current_user["user_id"], doc_id):
             raise HTTPException(status_code=404, detail="Document not found.")
         return {"deleted": doc_id}
+
+    # ================= GENERATED FILES (PDFs & IMAGES) =================
+
+    @app.get("/api/files")
+    def list_generated_files(current_user: dict[str, str] = Depends(get_current_user)) -> dict:
+        agent: ProjectAgent = app.state.agent
+        uid = current_user["user_id"]
+        return {
+            "files": agent.files.list_files(uid),
+            "image_quota": agent.files.get_daily_image_quota(
+                uid, daily_limit=app.state.settings.daily_image_limit
+            ),
+        }
+
+    @app.get("/api/files/{file_id}")
+    def get_generated_file(
+        file_id: str,
+        download: bool = Query(default=False),
+        current_user: dict[str, str] = Depends(get_current_user),
+    ) -> Response:
+        agent: ProjectAgent = app.state.agent
+        rec = agent.files.get_file(current_user["user_id"], file_id)
+        if not rec:
+            raise HTTPException(status_code=404, detail="Generated file not found.")
+        mime = str(rec["mime_type"])
+        is_image = mime in {"image/png", "image/jpeg", "image/webp", "image/gif"}
+        disposition = "inline" if (is_image and not download) else "attachment"
+        safe_name = rec["filename"].replace('"', "")
+        return Response(
+            content=rec["content"],
+            media_type=mime,
+            headers={
+                "Content-Disposition": f'{disposition}; filename="{safe_name}"',
+                "X-Content-Type-Options": "nosniff",
+            },
+        )
+
+    @app.delete("/api/files/{file_id}")
+    def delete_generated_file(
+        file_id: str,
+        current_user: dict[str, str] = Depends(get_current_user),
+    ) -> dict[str, str]:
+        agent: ProjectAgent = app.state.agent
+        if not agent.files.delete_file(current_user["user_id"], file_id):
+            raise HTTPException(status_code=404, detail="Generated file not found.")
+        return {"deleted": file_id}
 
     # ================= CROSS-CHAT MEMORIES & USAGE =================
 
@@ -1072,9 +1152,13 @@ def create_app(
     def get_usage(current_user: dict[str, str] = Depends(get_current_user)) -> dict:
         agent: ProjectAgent = app.state.agent
         billing: BillingStore = app.state.billing
+        uid = current_user["user_id"]
         return {
-            "usage": agent.usage.get_user_summary(current_user["user_id"]),
-            "subscription": billing.get_subscription(current_user["user_id"]),
+            "usage": agent.usage.get_user_summary(uid),
+            "subscription": billing.get_subscription(uid),
+            "image_quota": agent.files.get_daily_image_quota(
+                uid, daily_limit=app.state.settings.daily_image_limit
+            ),
         }
 
     return app

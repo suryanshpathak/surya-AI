@@ -19,8 +19,20 @@ DEFAULT_SYSTEM_PROMPT = (
     "Maintain continuity with the conversation history, answer follow-up questions "
     "in the context of the current topic, format code, tables, and structured explanations cleanly "
     "in Markdown (and LaTeX math with $...$ or $$...$$ when helpful), and use your available tools "
-    "(documents search, web search, webpage reader, user memory, notes, calculator, Python runner, datetime) "
-    "when they help give an accurate answer."
+    "(list_my_documents, read_my_document, search_my_documents, generate_pdf, generate_image, "
+    "web search, webpage reader, user memory, notes, calculator, Python runner, datetime) "
+    "when they help give an accurate answer. "
+    "When the user asks to update an uploaded document and return an updated PDF, first read the document "
+    "with `read_my_document` (or `search_my_documents`), apply the requested changes cleanly in Markdown, "
+    "and call `generate_pdf` (optionally embedding any generated image `file_id` via `image_file_ids`). "
+    "When the user asks for a new image from text, call `generate_image`. "
+    "When the user attaches or previously uploaded a photo and asks to edit or transform it "
+    "(e.g. change background, clothing, style, or create a LinkedIn headshot while keeping their face), "
+    "call `edit_attached_image` with a clear edit prompt. NEVER say you are a text-based AI that cannot "
+    "edit photos or output images, and never redirect users to Canva or Photoshop. "
+    "Include the exact Markdown tag returned by `generate_pdf`, `generate_image`, or `edit_attached_image` "
+    "so the chat UI displays an inline preview and direct Download button right inside your reply. Do NOT tell "
+    "the user to go to another page, URL, or modal to download it — simply tell them to click the Download button right below."
 )
 
 PERSONAS: dict[str, tuple[str, str]] = {
@@ -73,6 +85,18 @@ class Settings:
     google_redirect_uri: str = ""
     require_email_verification: bool = False
     database_url: str = ""
+    image_model: str = "gemini-3.1-flash-lite-image"
+    fallback_models: tuple[str, ...] = (
+        "gemini-3.1-flash-lite",
+        "gemini-3.8-flash",
+        "gemini-3.5-flash",
+        "gemini-flash-latest",
+    )
+    daily_image_limit: int = 20
+    cf_account_id: str = ""
+    cf_api_token: str = ""
+    cf_image_model: str = "@cf/black-forest-labs/flux-1-schnell"
+    cf_image_edit_model: str = "@cf/black-forest-labs/flux-2-klein-4b"
     max_recent_messages: int = 24
 
 
@@ -113,14 +137,25 @@ def load_settings() -> Settings:
     }
 
     try:
-        free_limit = max(1, int(os.getenv("FREE_MESSAGE_LIMIT", "15")))
+        free_limit = max(1, int(os.getenv("FREE_MESSAGE_LIMIT", "20")))
     except ValueError:
-        free_limit = 15
+        free_limit = 20
+
+    try:
+        daily_image_limit = max(1, int(os.getenv("DAILY_IMAGE_LIMIT", "20")))
+    except ValueError:
+        daily_image_limit = 20
 
     try:
         smtp_port = int(os.getenv("SMTP_PORT", "587"))
     except ValueError:
         smtp_port = 587
+
+    raw_fallbacks = os.getenv(
+        "GEMINI_FALLBACK_MODELS",
+        "gemini-3.1-flash-lite,gemini-3.8-flash,gemini-3.5-flash,gemini-flash-latest",
+    )
+    fallback_models = tuple(m.strip() for m in raw_fallbacks.split(",") if m.strip())
 
     return Settings(
         google_api_key=os.getenv("GOOGLE_API_KEY", "").strip(),
@@ -151,16 +186,30 @@ def load_settings() -> Settings:
         ).strip(),
         require_email_verification=require_verify,
         database_url=os.getenv("DATABASE_URL", "").strip(),
+        image_model=os.getenv("IMAGE_MODEL", "gemini-3.1-flash-lite-image").strip() or "gemini-3.1-flash-lite-image",
+        fallback_models=fallback_models,
+        daily_image_limit=daily_image_limit,
+        cf_account_id=os.getenv("CF_ACCOUNT_ID", "").strip(),
+        cf_api_token=os.getenv("CF_API_TOKEN", "").strip(),
+        cf_image_model=(
+            os.getenv("CF_IMAGE_MODEL", "@cf/black-forest-labs/flux-1-schnell").strip()
+            or "@cf/black-forest-labs/flux-1-schnell"
+        ),
+        cf_image_edit_model=(
+            os.getenv("CF_IMAGE_EDIT_MODEL", "@cf/black-forest-labs/flux-2-klein-4b").strip()
+            or "@cf/black-forest-labs/flux-2-klein-4b"
+        ),
     )
 
 
 def build_system_prompt(
     topic: str | None = None,
     memories: list[str] | None = None,
+    documents: list[dict] | None = None,
     model_name: str = "Surya Mini",
     persona: str = "default",
 ) -> str:
-    """Build the system instruction with optional persona, topic focus, and user memories."""
+    """Build the system instruction with optional persona, topic focus, memories, and uploaded docs."""
     parts = [f"{DEFAULT_SYSTEM_PROMPT} You are currently running as {model_name}."]
 
     _, persona_instruction = PERSONAS.get((persona or "default").strip().lower(), PERSONAS["default"])
@@ -178,5 +227,17 @@ def build_system_prompt(
         parts.append(
             "Known preferences and facts about this user from previous conversations:\n"
             f"{bullet_list}"
+        )
+    if documents:
+        doc_lines = "\n".join(
+            f"- {d['filename']} ({d.get('chunk_count', 0)} chunk(s), {d.get('char_count', 0)} chars)"
+            for d in documents[:20]
+        )
+        parts.append(
+            "Uploaded knowledge base documents currently available for this user:\n"
+            f"{doc_lines}\n"
+            "When the user asks about their uploaded docs/files, call `search_my_documents` for targeted "
+            "questions or `read_my_document` to read/summarize a file directly. "
+            "Never claim the user has not uploaded a document while documents are listed above."
         )
     return "\n\n".join(parts)

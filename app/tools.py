@@ -1,4 +1,5 @@
 import ast
+import base64
 import contextvars
 import ipaddress
 import operator
@@ -16,12 +17,35 @@ from bs4 import BeautifulSoup
 from ddgs import DDGS
 from langchain_core.tools import tool
 from app.config import NOTES_DIR
+from app.generators import build_pdf_bytes, edit_image_bytes, generate_image_bytes
 
 # Request-scoped execution context so tools isolate data per logged-in user.
 active_user_id: contextvars.ContextVar[str] = contextvars.ContextVar("active_user_id", default="shared")
 active_doc_store: contextvars.ContextVar[Any] = contextvars.ContextVar("active_doc_store", default=None)
 active_memory_store: contextvars.ContextVar[Any] = contextvars.ContextVar("active_memory_store", default=None)
 active_note_store: contextvars.ContextVar[Any] = contextvars.ContextVar("active_note_store", default=None)
+active_file_store: contextvars.ContextVar[Any] = contextvars.ContextVar("active_file_store", default=None)
+active_generated_files: contextvars.ContextVar[list[dict] | None] = contextvars.ContextVar(
+    "active_generated_files", default=None
+)
+active_api_key: contextvars.ContextVar[str] = contextvars.ContextVar("active_api_key", default="")
+active_image_model: contextvars.ContextVar[str] = contextvars.ContextVar(
+    "active_image_model", default="gemini-3.1-flash-lite-image"
+)
+active_daily_image_limit: contextvars.ContextVar[int] = contextvars.ContextVar(
+    "active_daily_image_limit", default=20
+)
+active_cf_account_id: contextvars.ContextVar[str] = contextvars.ContextVar("active_cf_account_id", default="")
+active_cf_api_token: contextvars.ContextVar[str] = contextvars.ContextVar("active_cf_api_token", default="")
+active_cf_image_model: contextvars.ContextVar[str] = contextvars.ContextVar(
+    "active_cf_image_model", default="@cf/black-forest-labs/flux-1-schnell"
+)
+active_cf_image_edit_model: contextvars.ContextVar[str] = contextvars.ContextVar(
+    "active_cf_image_edit_model", default="@cf/black-forest-labs/flux-2-klein-4b"
+)
+active_input_images: contextvars.ContextVar[list[dict[str, str]] | None] = contextvars.ContextVar(
+    "active_input_images", default=None
+)
 
 _SAFE_OPS = {
     ast.Add: operator.add,
@@ -146,20 +170,84 @@ def list_notes() -> str:
 
 
 @tool
-def search_my_documents(query: str) -> str:
-    """Search the current user's uploaded PDFs and text documents for relevant facts."""
+def list_my_documents() -> str:
+    """List all documents uploaded by the current user (filename, chunks, and character count)."""
     store = active_doc_store.get()
     uid = active_user_id.get()
     if store is None or not uid:
         return "Document knowledge base is not available."
-    matches = store.search(user_id=uid, query=query, top_k=4)
-    if not matches:
-        return "No matching passages found in your uploaded documents."
+    docs = store.list_documents(uid)
+    if not docs:
+        return "No documents have been uploaded by this user yet."
+    lines = [
+        f"- {d['filename']} ({d['chunk_count']} chunk(s), {d['char_count']} chars)"
+        for d in docs
+    ]
+    return "Uploaded documents:\n" + "\n".join(lines)
+
+
+@tool
+def read_my_document(filename: str = "", start_chunk: int = 1, max_chunks: int = 6) -> str:
+    """Read sequential chunks from one of the user's uploaded documents (defaults to the latest upload)."""
+    store = active_doc_store.get()
+    uid = active_user_id.get()
+    if store is None or not uid:
+        return "Document knowledge base is not available."
+    docs = store.list_documents(uid)
+    if not docs:
+        return "No documents have been uploaded by this user yet."
+    zero_based_start = max(0, int(start_chunk) - 1)
+    chunks = store.get_document_chunks(
+        user_id=uid,
+        filename=filename,
+        start_chunk=zero_based_start,
+        limit=max_chunks,
+    )
+    if not chunks:
+        available = ", ".join(d["filename"] for d in docs)
+        return f"Could not find matching document chunks. Available uploaded documents: {available}"
     formatted = [
-        f"[{m['filename']} | chunk {m['chunk_index'] + 1}]\n{m['content']}"
-        for m in matches
+        f"[{c['filename']} | chunk {c['chunk_index'] + 1}]\n{c['content']}"
+        for c in chunks
     ]
     return "\n\n---\n\n".join(formatted)
+
+
+@tool
+def search_my_documents(query: str) -> str:
+    """Search the current user's uploaded PDF, DOCX, XLSX, and text documents for relevant passages."""
+    store = active_doc_store.get()
+    uid = active_user_id.get()
+    if store is None or not uid:
+        return "Document knowledge base is not available."
+    docs = store.list_documents(uid)
+    if not docs:
+        return "No documents have been uploaded by this user yet."
+    matches = store.search(user_id=uid, query=query, top_k=5)
+    if matches:
+        formatted = [
+            f"[{m['filename']} | chunk {m['chunk_index'] + 1}]\n{m['content']}"
+            for m in matches
+        ]
+        return "\n\n---\n\n".join(formatted)
+
+    # Generic queries (e.g. "summarize my document") may not match BM25 keywords.
+    # Return the uploaded document inventory plus opening chunks so the assistant never
+    # falsely tells the user they haven't uploaded any file.
+    doc_list = ", ".join(f"{d['filename']} ({d['chunk_count']} chunk(s))" for d in docs)
+    preview_chunks = store.get_document_chunks(user_id=uid, filename="", start_chunk=0, limit=4)
+    if not preview_chunks:
+        return f"Uploaded documents exist ({doc_list}), but no text chunks were found."
+    formatted = [
+        f"[{c['filename']} | chunk {c['chunk_index'] + 1}]\n{c['content']}"
+        for c in preview_chunks
+    ]
+    return (
+        f"Uploaded documents available: {doc_list}.\n"
+        f"No exact keyword hit for '{query}', so here are the opening chunks from the latest document "
+        f"(call read_my_document with filename/start_chunk if you need more):\n\n"
+        + "\n\n---\n\n".join(formatted)
+    )
 
 
 @tool
@@ -234,13 +322,175 @@ def run_python_code(code: str) -> str:
         return f"Execution error: {exc}"
 
 
+@tool
+def generate_pdf(
+    title: str,
+    content: str,
+    filename: str = "updated_document.pdf",
+    subtitle: str = "",
+    image_file_ids: list[str] | None = None,
+) -> str:
+    """Create a downloadable styled PDF from Markdown content (and optional generated image file_ids)."""
+    store = active_file_store.get()
+    uid = active_user_id.get()
+    if store is None or not uid:
+        return "PDF generation store is not available."
+    try:
+        embedded_images: list[tuple[str, bytes]] = []
+        if image_file_ids:
+            for fid in image_file_ids[:6]:
+                rec = store.get_file(uid, str(fid).strip())
+                if rec and str(rec.get("mime_type", "")).startswith("image/"):
+                    embedded_images.append((rec["filename"], rec["content"]))
+
+        pdf_bytes = build_pdf_bytes(
+            title=title or "Updated Document",
+            markdown_content=content,
+            subtitle=subtitle,
+            embedded_images=embedded_images or None,
+        )
+        saved = store.save_file(
+            user_id=uid,
+            filename=filename if filename.lower().endswith(".pdf") else f"{filename}.pdf",
+            mime_type="application/pdf",
+            content=pdf_bytes,
+        )
+        sink = active_generated_files.get()
+        if sink is not None:
+            sink.append(saved)
+        kb = round(saved["size_bytes"] / 1024, 1)
+        return (
+            f"Generated PDF '{saved['filename']}' (file_id: {saved['file_id']}, {kb} KB).\n"
+            f"Include this exact line in your reply so the direct Download button renders inside the chat (do not tell the user to go elsewhere):\n"
+            f"[Download {saved['filename']}]({saved['url']})"
+        )
+    except Exception as exc:
+        return f"PDF generation error: {exc}"
+
+
+@tool
+def generate_image(
+    prompt: str,
+    filename: str = "generated_image.png",
+    aspect_ratio: str = "1:1",
+) -> str:
+    """Generate an AI image from a descriptive prompt (aspect_ratio: 1:1, 16:9, 9:16, 4:3, 3:4)."""
+    store = active_file_store.get()
+    uid = active_user_id.get()
+    if store is None or not uid:
+        return "Image storage is not available."
+    daily_limit = active_daily_image_limit.get()
+    quota = store.get_daily_image_quota(uid, daily_limit=daily_limit)
+    if quota["reached"]:
+        return (
+            f"Daily image generation quota reached ({quota['used']}/{quota['limit']} images generated today). "
+            "Your quota resets daily at 00:00 UTC — please try again tomorrow."
+        )
+    try:
+        img_bytes, mime_type = generate_image_bytes(
+            prompt=prompt,
+            api_key=active_api_key.get(),
+            model=active_image_model.get(),
+            aspect_ratio=aspect_ratio,
+            cf_account_id=active_cf_account_id.get(),
+            cf_api_token=active_cf_api_token.get(),
+            cf_image_model=active_cf_image_model.get(),
+        )
+        saved = store.save_file(
+            user_id=uid,
+            filename=filename,
+            mime_type=mime_type,
+            content=img_bytes,
+        )
+        store.log_image_generation(uid, saved["filename"])
+        updated = store.get_daily_image_quota(uid, daily_limit=daily_limit)
+        sink = active_generated_files.get()
+        if sink is not None:
+            sink.append(saved)
+        kb = round(saved["size_bytes"] / 1024, 1)
+        return (
+            f"Generated image '{saved['filename']}' (file_id: {saved['file_id']}, {kb} KB). "
+            f"Daily image quota: {updated['used']}/{updated['limit']} used ({updated['remaining']} remaining today).\n"
+            f"Include this exact line in your reply so the image preview and direct Download button render inside the chat (do not tell the user to go elsewhere):\n"
+            f"![{saved['filename']}]({saved['url']})"
+        )
+    except Exception as exc:
+        return f"Image generation error: {exc}"
+
+
+@tool
+def edit_attached_image(
+    prompt: str,
+    filename: str = "edited_image.jpg",
+    aspect_ratio: str = "1:1",
+) -> str:
+    """Edit or transform the user's most recently attached photo (e.g. change background, clothing, or style)."""
+    store = active_file_store.get()
+    uid = active_user_id.get()
+    if store is None or not uid:
+        return "Image storage is not available."
+    imgs = active_input_images.get() or []
+    if not imgs:
+        return "No attached photo found in this chat. Please attach/upload a photo first and ask again."
+
+    daily_limit = active_daily_image_limit.get()
+    quota = store.get_daily_image_quota(uid, daily_limit=daily_limit)
+    if quota["reached"]:
+        return (
+            f"Daily image generation quota reached ({quota['used']}/{quota['limit']} images generated today). "
+            "Your quota resets daily at 00:00 UTC — please try again tomorrow."
+        )
+    try:
+        latest = imgs[-1]
+        raw_b64 = latest.get("data", "")
+        src_bytes = base64.b64decode(raw_b64)
+        src_mime = latest.get("mime_type", "image/jpeg")
+
+        out_bytes, mime_type = edit_image_bytes(
+            prompt=prompt,
+            source_image_bytes=src_bytes,
+            source_mime_type=src_mime,
+            api_key=active_api_key.get(),
+            model=active_image_model.get(),
+            aspect_ratio=aspect_ratio,
+            cf_account_id=active_cf_account_id.get(),
+            cf_api_token=active_cf_api_token.get(),
+            cf_edit_model=active_cf_image_edit_model.get(),
+        )
+        saved = store.save_file(
+            user_id=uid,
+            filename=filename,
+            mime_type=mime_type,
+            content=out_bytes,
+        )
+        store.log_image_generation(uid, saved["filename"])
+        updated = store.get_daily_image_quota(uid, daily_limit=daily_limit)
+        sink = active_generated_files.get()
+        if sink is not None:
+            sink.append(saved)
+        kb = round(saved["size_bytes"] / 1024, 1)
+        return (
+            f"Edited image saved as '{saved['filename']}' (file_id: {saved['file_id']}, {kb} KB). "
+            f"Daily image quota: {updated['used']}/{updated['limit']} used ({updated['remaining']} remaining today).\n"
+            f"Include this exact line in your reply so the edited image preview and direct Download button render inside the chat:\n"
+            f"![{saved['filename']}]({saved['url']})"
+        )
+    except Exception as exc:
+        return f"Image editing error: {exc}"
+
+
 CUSTOM_TOOLS = [
     get_current_datetime,
     calculate,
     save_note,
     read_note,
     list_notes,
+    list_my_documents,
+    read_my_document,
     search_my_documents,
+    generate_pdf,
+    generate_image,
+    edit_attached_image,
     remember_user_fact,
     web_search,
     fetch_webpage,

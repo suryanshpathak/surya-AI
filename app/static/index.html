@@ -378,7 +378,133 @@
       color: #cbd5e1;
       border-radius: 0 8px 8px 0;
     }
+    .user-bubble-imgs {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px;
+      margin-bottom: 8px;
+    }
+    .user-bubble-img {
+      max-width: 220px;
+      max-height: 220px;
+      border-radius: 10px;
+      border: 1px solid rgba(255, 255, 255, 0.14);
+      object-fit: cover;
+      display: block;
+    }
     .ai-content a { color: var(--accent-1); text-decoration: underline; }
+    .ai-content .gen-img-wrap {
+      margin: 12px 0;
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+      align-items: flex-start;
+    }
+    .ai-content .gen-img {
+      max-width: 100%;
+      max-height: 440px;
+      border-radius: 12px;
+      border: 1px solid var(--border);
+      background: #0b0e14;
+      display: block;
+    }
+    .ai-content .file-download-btn {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      padding: 8px 14px;
+      border-radius: 9px;
+      border: 1px solid var(--accent-1);
+      background: rgba(96, 165, 250, 0.16);
+      color: var(--accent-1);
+      font-size: 0.85rem;
+      font-weight: 600;
+      text-decoration: none;
+      cursor: pointer;
+      font-family: inherit;
+    }
+    .ai-content .file-download-btn:hover { background: rgba(96, 165, 250, 0.28); }
+    .ai-content .file-download-btn:disabled { opacity: 0.6; cursor: wait; }
+    .gen-file-card {
+      margin: 10px 0;
+      padding: 12px 14px;
+      border-radius: 12px;
+      border: 1px solid var(--border);
+      background: var(--surface);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      max-width: 480px;
+    }
+    .gen-file-meta {
+      display: flex;
+      flex-direction: column;
+      gap: 2px;
+      min-width: 0;
+    }
+    .gen-file-name {
+      font-weight: 600;
+      font-size: 0.9rem;
+      color: #f1f5f9;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+    .gen-file-sub {
+      font-size: 0.78rem;
+      color: var(--muted);
+    }
+    .gen-files-tray {
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+      margin-top: 8px;
+    }
+    .recovery-card {
+      margin-top: 8px;
+      padding: 12px 14px;
+      border-radius: 12px;
+      border: 1px solid rgba(248, 113, 113, 0.45);
+      background: rgba(248, 113, 113, 0.08);
+      color: #fecaca;
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+      max-width: 520px;
+    }
+    .recovery-title {
+      font-weight: 600;
+      font-size: 0.9rem;
+      color: #fca5a5;
+    }
+    .recovery-desc {
+      font-size: 0.84rem;
+      color: #e2e8f0;
+      line-height: 1.45;
+    }
+    .recovery-actions {
+      display: flex;
+      gap: 8px;
+      flex-wrap: wrap;
+    }
+    .recovery-btn {
+      padding: 7px 13px;
+      border-radius: 8px;
+      border: 1px solid var(--border);
+      background: var(--surface-2);
+      color: #f1f5f9;
+      font-size: 0.82rem;
+      font-weight: 600;
+      cursor: pointer;
+      font-family: inherit;
+    }
+    .recovery-btn.primary {
+      border-color: var(--accent-1);
+      background: rgba(96, 165, 250, 0.18);
+      color: var(--accent-1);
+    }
+    .recovery-btn:hover { filter: brightness(1.12); }
     .ai-content table { width: 100%; border-collapse: collapse; margin: 10px 0; font-size: 0.88rem; }
     .ai-content th, .ai-content td { border: 1px solid var(--border); padding: 7px 10px; text-align: left; }
     .ai-content th { background: var(--surface); }
@@ -889,6 +1015,7 @@
         <button type="button" class="tool-nav-btn" id="open-docs-btn">Knowledge Docs</button>
         <button type="button" class="tool-nav-btn" id="open-mem-btn">Memory</button>
       </div>
+      <button type="button" class="tool-nav-btn" id="open-files-btn" style="width:100%;">Generated Files</button>
       <button type="button" class="tool-nav-btn hidden" id="open-admin-btn" style="width:100%; border-color:var(--accent-1); color:var(--accent-1);">Admin Dashboard</button>
 
       <div class="plan-banner" id="plan-banner">
@@ -947,7 +1074,7 @@
           <div class="composer-row">
             <input type="file" id="doc-upload-input" class="hidden" accept=".pdf,.docx,.xlsx,.txt,.md,.py,.json,.csv,.log" />
             <input type="file" id="img-upload-input" class="hidden" accept="image/png,image/jpeg,image/webp,image/gif" />
-            <button type="button" class="composer-btn" id="attach-doc-btn" title="Upload PDF or text document for RAG">+ Doc</button>
+            <button type="button" class="composer-btn" id="attach-doc-btn" title="Upload PDF, DOCX, XLSX, or text document for RAG">+ Doc</button>
             <button type="button" class="composer-btn" id="attach-img-btn" title="Attach image">+ Img</button>
             <button type="button" class="composer-btn" id="mic-btn" title="Voice input">Mic</button>
             <textarea id="message-input" rows="1" placeholder="Ask Surya AI anything..."></textarea>
@@ -968,10 +1095,23 @@
         <button type="button" class="icon-sm" id="close-docs-btn">Close</button>
       </div>
       <div style="display:flex; gap:8px;">
-        <button type="button" class="btn-primary" id="modal-upload-doc-btn" style="width:auto; padding:8px 14px;">+ Upload PDF / Text</button>
-        <span style="font-size:0.8rem; color:var(--muted); align-self:center;">Indexed privately for your account.</span>
+        <button type="button" class="btn-primary" id="modal-upload-doc-btn" style="width:auto; padding:8px 14px;">+ Upload Document</button>
+        <span style="font-size:0.8rem; color:var(--muted); align-self:center;">PDF, DOCX, XLSX, TXT, MD, CSV, JSON, PY, LOG</span>
       </div>
       <div class="modal-list" id="docs-list"></div>
+    </div>
+  </div>
+
+  <!-- ================= GENERATED FILES MODAL ================= -->
+  <div class="modal-backdrop hidden" id="files-modal">
+    <div class="modal">
+      <div class="modal-head">
+        <h3>Generated PDFs &amp; Images</h3>
+        <button type="button" class="icon-sm" id="close-files-btn">Close</button>
+      </div>
+      <div style="font-size:0.82rem; color:var(--muted);">Ask Surya AI to update a document as a PDF or generate an image, and download them here anytime.</div>
+      <div id="image-quota-status" style="font-size:0.82rem; color:var(--accent-1); font-weight:600;"></div>
+      <div class="modal-list" id="files-list"></div>
     </div>
   </div>
 
@@ -1118,11 +1258,78 @@
       return text.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
     }
 
+    function renderFileCardHtml(url, label, sizeLabel = "") {
+      const cleanName = String(label || "document.pdf").replace(/^Download\s+/i, "").trim() || "file";
+      const isPdf = cleanName.toLowerCase().endsWith(".pdf");
+      const badge = isPdf ? "PDF Document" : "Generated File";
+      const sub = sizeLabel ? `${badge} • ${sizeLabel}` : badge;
+      const dlUrl = url.includes("?") ? url : `${url}?download=1`;
+      return (
+        `<div class="gen-file-card" data-file-url="${escapeHtml(url)}">` +
+        `<div class="gen-file-meta">` +
+        `<span class="gen-file-name">${escapeHtml(cleanName)}</span>` +
+        `<span class="gen-file-sub">${escapeHtml(sub)}</span>` +
+        `</div>` +
+        `<button type="button" class="file-download-btn direct-dl-btn" data-dl-url="${escapeHtml(dlUrl)}" data-dl-name="${escapeHtml(cleanName)}">Download</button>` +
+        `</div>`
+      );
+    }
+
+    async function triggerDirectDownload(url, fallbackName, btn = null) {
+      const dlUrl = url.includes("?") ? url : `${url}?download=1`;
+      const origText = btn ? btn.textContent : "";
+      if (btn) { btn.disabled = true; btn.textContent = "Downloading..."; }
+      try {
+        const res = await fetch(dlUrl);
+        if (res.status === 401) {
+          showAuthScreen("Your session expired. Please log in again.");
+          return;
+        }
+        if (!res.ok) {
+          showToast("Could not download file.", "error");
+          return;
+        }
+        const cd = res.headers.get("Content-Disposition") || "";
+        const m = cd.match(/filename="?([^";]+)"?/i);
+        const filename = (m && m[1]) || fallbackName || "download";
+        const blob = await res.blob();
+        const objUrl = URL.createObjectURL(blob);
+        const a = document.createElement("a");
+        a.href = objUrl;
+        a.download = filename;
+        document.body.appendChild(a);
+        a.click();
+        a.remove();
+        setTimeout(() => URL.revokeObjectURL(objUrl), 2500);
+        showToast(`Downloaded ${filename}`, "success");
+      } catch (err) {
+        showToast(`Download failed: ${err.message || "Error"}`, "error");
+      } finally {
+        if (btn) { btn.disabled = false; btn.textContent = origText; }
+      }
+    }
+
     function renderInline(text) {
       return text
         .replace(/`([^`]+)`/g, "<code>$1</code>")
         .replace(/\*\*([^*]+)\*\*/g, "<strong>$1</strong>")
         .replace(/\*([^*]+)\*/g, "<em>$1</em>")
+        .replace(
+          /!\[([^\]]*)\]\((?:https?:\/\/[^)\s/]+)?(\/api\/files\/[a-zA-Z0-9_-]+)\)/g,
+          (_, alt, url) => {
+            const fname = alt || "generated_image.png";
+            return (
+              `<figure class="gen-img-wrap" data-file-url="${url}">` +
+              `<img class="gen-img" src="${url}" alt="${fname}" loading="lazy" />` +
+              `<button type="button" class="file-download-btn direct-dl-btn" data-dl-url="${url}?download=1" data-dl-name="${fname}">Download Image</button>` +
+              `</figure>`
+            );
+          }
+        )
+        .replace(
+          /\[([^\]]+)\]\((?:https?:\/\/[^)\s/]+)?(\/api\/files\/[a-zA-Z0-9_-]+)(?:\?download=1)?\)/g,
+          (_, label, url) => renderFileCardHtml(url, label)
+        )
         .replace(/\[([^\]]+)\]\((https?:\/\/[^)\s]+)\)/g, '<a href="$2" target="_blank" rel="noopener noreferrer">$1</a>');
     }
 
@@ -1191,6 +1398,9 @@
           btn.textContent = "Copied!";
           setTimeout(() => { btn.textContent = "Copy"; }, 1400);
         };
+      });
+      scope.querySelectorAll(".direct-dl-btn").forEach((btn) => {
+        btn.onclick = () => triggerDirectDownload(btn.dataset.dlUrl, btn.dataset.dlName, btn);
       });
       if (typeof window.renderMathInElement === "function") {
         window.renderMathInElement(scope, {
@@ -1297,7 +1507,7 @@
       });
     }
 
-    function appendMessage(role, content) {
+    function appendMessage(role, content, images = []) {
       const welcome = chatContainer.querySelector(".welcome");
       if (welcome) welcome.remove();
 
@@ -1308,7 +1518,23 @@
       if (role === "user") {
         const bubble = document.createElement("div");
         bubble.className = "user-bubble";
-        bubble.textContent = content;
+        if (Array.isArray(images) && images.length) {
+          const imgsWrap = document.createElement("div");
+          imgsWrap.className = "user-bubble-imgs";
+          for (const url of images) {
+            if (typeof url === "string" && url.startsWith("data:image/")) {
+              const imgEl = document.createElement("img");
+              imgEl.className = "user-bubble-img";
+              imgEl.src = url;
+              imgEl.alt = "Attached image";
+              imgsWrap.appendChild(imgEl);
+            }
+          }
+          if (imgsWrap.children.length) bubble.appendChild(imgsWrap);
+        }
+        const textNode = document.createElement("div");
+        textNode.textContent = content;
+        bubble.appendChild(textNode);
         turn.appendChild(bubble);
       } else {
         const row = document.createElement("div");
@@ -1450,25 +1676,28 @@
 
     async function openSession(sessionId) {
       const res = await fetch(`/api/sessions/${sessionId}`);
-      if (res.status === 401) { showAuthScreen(); return; }
-      if (!res.ok) return;
+      if (res.status === 401) { showAuthScreen(); return false; }
+      if (!res.ok) return false;
       const data = await res.json();
       currentSessionId = data.session_id;
+      localStorage.setItem("surya_last_session_id", currentSessionId);
       topicInput.value = data.topic || "";
       shareBtn.classList.remove("hidden");
       exportBtn.classList.remove("hidden");
       chatContainer.innerHTML = "";
       if (!data.messages.length) renderWelcome();
       else {
-        data.messages.forEach((m) => appendMessage(m.role, m.content));
+        data.messages.forEach((m) => appendMessage(m.role, m.content, m.images || []));
         refreshTurnActions(data.feedback || {});
       }
       sidebar.classList.remove("open");
       loadSessions();
+      return true;
     }
 
     function startNewChat() {
       currentSessionId = null;
+      localStorage.removeItem("surya_last_session_id");
       topicInput.value = "";
       pendingImages = [];
       renderAttachmentChips();
@@ -1503,11 +1732,11 @@
       }
 
       const imagesToSend = pendingImages.map(({ mime_type, data }) => ({ mime_type, data }));
-      const displayText = imagesToSend.length ? `[${imagesToSend.length} image(s) attached]\n${text}` : text;
+      const previewUrls = imagesToSend.map((img) => `data:${img.mime_type};base64,${img.data}`);
       pendingImages = [];
       renderAttachmentChips();
 
-      appendMessage("user", displayText);
+      appendMessage("user", text, previewUrls);
 
       const pendingTurn = document.createElement("div");
       pendingTurn.className = "turn assistant";
@@ -1525,10 +1754,106 @@
 
       const statusEl = pendingTurn.querySelector(".status-pill");
       const contentEl = pendingTurn.querySelector(".ai-content");
+      const filesTray = document.createElement("div");
+      filesTray.className = "gen-files-tray";
+      pendingTurn.querySelector(".ai-body-wrap").appendChild(filesTray);
+      const streamedFiles = [];
       let streamedText = "";
 
+      function renderFilesTray(scope) {
+        const renderedUrls = new Set(
+          Array.from(contentEl.querySelectorAll("[data-file-url]")).map((el) => el.dataset.fileUrl)
+        );
+        const missing = streamedFiles.filter((f) => f && f.url && !renderedUrls.has(f.url));
+        if (!missing.length) {
+          filesTray.innerHTML = "";
+          return;
+        }
+        filesTray.innerHTML = missing
+          .map((f) => {
+            const kb = f.size_bytes ? `${Math.max(0.1, f.size_bytes / 1024).toFixed(1)} KB` : "";
+            if (String(f.mime_type || "").startsWith("image/")) {
+              return (
+                `<figure class="gen-img-wrap" data-file-url="${escapeHtml(f.url)}">` +
+                `<img class="gen-img" src="${escapeHtml(f.url)}" alt="${escapeHtml(f.filename || "Generated image")}" loading="lazy" />` +
+                `<button type="button" class="file-download-btn direct-dl-btn" data-dl-url="${escapeHtml(f.download_url || f.url + "?download=1")}" data-dl-name="${escapeHtml(f.filename || "image.png")}">Download ${escapeHtml(f.filename || "Image")}</button>` +
+                `</figure>`
+              );
+            }
+            return renderFileCardHtml(f.url, f.filename || "document.pdf", kb);
+          })
+          .join("");
+        bindCodeCopy(filesTray);
+      }
+
       activeAbortController = new AbortController();
+      let stoppedByUser = false;
+      let timedOut = false;
+      let gotDoneEvent = false;
+      let currentStatusLabel = "Processing your request...";
+      const startedAt = Date.now();
+      let lastActivityAt = Date.now();
+
+      function updateStatusPill() {
+        const secs = Math.max(0, Math.floor((Date.now() - startedAt) / 1000));
+        statusEl.textContent = secs >= 3 ? `${currentStatusLabel} (${secs}s)` : currentStatusLabel;
+        statusEl.classList.remove("hidden");
+      }
+
+      updateStatusPill();
+      const progressTimer = setInterval(() => {
+        if (!streamedText) updateStatusPill();
+        if (Date.now() - lastActivityAt > 35000 && activeAbortController) {
+          timedOut = true;
+          activeAbortController.abort();
+        }
+      }, 1000);
+
+      activeAbortController._markUserStop = () => { stoppedByUser = true; };
       setStreamingUi(true);
+
+      function showRecoveryPrompt(title, detail) {
+        statusEl.classList.add("hidden");
+        const card = document.createElement("div");
+        card.className = "recovery-card";
+        card.innerHTML =
+          `<div class="recovery-title">${escapeHtml(title)}</div>` +
+          `<div class="recovery-desc">${escapeHtml(detail)}</div>`;
+        const actions = document.createElement("div");
+        actions.className = "recovery-actions";
+
+        const retryBtn = document.createElement("button");
+        retryBtn.type = "button";
+        retryBtn.className = "recovery-btn primary";
+        retryBtn.textContent = "Retry";
+        retryBtn.onclick = () => {
+          pendingTurn.remove();
+          if (imagesToSend.length) {
+            pendingImages = imagesToSend.map((im, idx) => ({
+              name: `image_${idx + 1}`,
+              mime_type: im.mime_type,
+              data: im.data,
+            }));
+            renderAttachmentChips();
+          }
+          sendMessage(false, text);
+        };
+
+        const reuploadBtn = document.createElement("button");
+        reuploadBtn.type = "button";
+        reuploadBtn.className = "recovery-btn";
+        reuploadBtn.textContent = imagesToSend.length ? "Upload Image Again" : "Upload Doc Again";
+        reuploadBtn.onclick = () => {
+          if (imagesToSend.length) imgUploadInput.click();
+          else docUploadInput.click();
+        };
+
+        actions.append(retryBtn, reuploadBtn);
+        card.appendChild(actions);
+        if (!streamedText) contentEl.innerHTML = "";
+        contentEl.appendChild(card);
+        chatScroll.scrollTop = chatScroll.scrollHeight;
+      }
 
       try {
         const res = await fetch("/api/chat/stream", {
@@ -1545,6 +1870,7 @@
             rewind_last: rewindLast,
           }),
         });
+        lastActivityAt = Date.now();
         if (res.status === 401) {
           showAuthScreen("Your session expired. Please log in again.");
           return;
@@ -1556,8 +1882,12 @@
           return;
         }
         if (!res.ok) {
-          const errData = await res.json();
-          throw new Error(errData.detail || "Request failed");
+          let detail = "Server did not respond properly.";
+          try {
+            const errData = await res.json();
+            detail = errData.detail || detail;
+          } catch {}
+          throw new Error(detail);
         }
 
         const reader = res.body.getReader();
@@ -1567,6 +1897,7 @@
         while (true) {
           const { value, done } = await reader.read();
           if (done) break;
+          lastActivityAt = Date.now();
           buffer += decoder.decode(value, { stream: true });
           const frames = buffer.split("\n\n");
           buffer = frames.pop() || "";
@@ -1575,21 +1906,45 @@
             if (!frame.startsWith("data: ")) continue;
             const evt = JSON.parse(frame.slice(6));
             if (evt.type === "status") {
-              statusEl.textContent = evt.text;
-              statusEl.classList.remove("hidden");
+              currentStatusLabel = evt.text || "Processing...";
+              updateStatusPill();
+            } else if (evt.type === "heartbeat") {
+              if (!streamedText) {
+                currentStatusLabel = currentStatusLabel.includes("Using tool:")
+                  ? currentStatusLabel
+                  : "Still processing...";
+                updateStatusPill();
+              }
             } else if (evt.type === "delta") {
               statusEl.classList.add("hidden");
               streamedText += evt.text;
               contentEl.innerHTML = renderMarkdown(streamedText);
               chatScroll.scrollTop = chatScroll.scrollHeight;
+            } else if (evt.type === "file" && evt.file) {
+              if (!streamedFiles.some((f) => f.file_id === evt.file.file_id)) {
+                streamedFiles.push(evt.file);
+                renderFilesTray();
+              }
+              showToast(`Ready to download: ${evt.file.filename}`, "success");
             } else if (evt.type === "done") {
+              gotDoneEvent = true;
+              statusEl.classList.add("hidden");
               currentSessionId = evt.session_id;
+              localStorage.setItem("surya_last_session_id", currentSessionId);
               shareBtn.classList.remove("hidden");
               exportBtn.classList.remove("hidden");
+              if (Array.isArray(evt.files)) {
+                for (const gf of evt.files) {
+                  if (gf && !streamedFiles.some((f) => f.file_id === gf.file_id)) {
+                    streamedFiles.push(gf);
+                  }
+                }
+              }
               const finalReply = evt.reply || streamedText;
               pendingTurn.dataset.raw = finalReply;
               contentEl.innerHTML = renderMarkdown(finalReply);
               bindCodeCopy(contentEl);
+              renderFilesTray();
               refreshTurnActions();
               await Promise.all([loadSessions(), loadBillingState()]);
             } else if (evt.type === "error") {
@@ -1597,15 +1952,33 @@
             }
           }
         }
+        if (!gotDoneEvent && !streamedText && !stoppedByUser) {
+          showRecoveryPrompt(
+            "No response received from server",
+            "The server stopped before finishing your request. Please retry or upload the file again."
+          );
+        }
       } catch (err) {
-        if (err.name === "AbortError") {
+        if (err.name === "AbortError" && stoppedByUser) {
+          statusEl.classList.add("hidden");
           pendingTurn.dataset.raw = streamedText || "(Stopped)";
           contentEl.innerHTML = renderMarkdown(streamedText || "*Generation stopped.*");
           refreshTurnActions();
+        } else if (err.name === "AbortError" && timedOut) {
+          showRecoveryPrompt(
+            "Still taking too long — server may have paused",
+            "No response came back for 35 seconds while processing. Click Retry to send again or upload your file again."
+          );
         } else {
-          contentEl.textContent = `Error: ${err.message}`;
+          const msg = err.message || "Connection lost";
+          const looksDisconnected = /failed to fetch|network|load failed|connection|timeout|502|503|504/i.test(msg);
+          showRecoveryPrompt(
+            looksDisconnected ? "Server stopped responding" : "Processing error",
+            `${msg} You can click Retry or upload your file again.`
+          );
         }
       } finally {
+        clearInterval(progressTimer);
         activeAbortController = null;
         setStreamingUi(false);
         messageInput.focus();
@@ -1622,7 +1995,10 @@
     }
 
     stopBtn.onclick = () => {
-      if (activeAbortController) activeAbortController.abort();
+      if (activeAbortController) {
+        if (typeof activeAbortController._markUserStop === "function") activeAbortController._markUserStop();
+        activeAbortController.abort();
+      }
     };
 
     exportBtn.onclick = () => {
@@ -1650,18 +2026,98 @@
       const file = docUploadInput.files[0];
       docUploadInput.value = "";
       if (!file) return;
-      const form = new FormData();
-      form.append("file", file);
-      const res = await fetch("/api/documents", { method: "POST", body: form });
-      const data = await res.json();
-      if (!res.ok) {
-        showToast(data.detail || "Upload failed", "error");
-        return;
+      const attachBtn = document.getElementById("attach-doc-btn");
+      const modalUploadBtn = document.getElementById("modal-upload-doc-btn");
+      const origAttachText = attachBtn.textContent;
+      const origModalText = modalUploadBtn.textContent;
+      const modalOpen = !document.getElementById("docs-modal").classList.contains("hidden");
+      attachBtn.disabled = true;
+      modalUploadBtn.disabled = true;
+      attachBtn.textContent = "Processing...";
+      modalUploadBtn.textContent = "Processing...";
+      showToast(`Processing & scanning ${file.name}...`, "success");
+
+      const statusTurn = modalOpen
+        ? null
+        : appendMessage("assistant", `Processing and scanning **${file.name}**... Please wait.`);
+      const uploadStarted = Date.now();
+      const uploadAbort = new AbortController();
+      const uploadTimer = setInterval(() => {
+        const secs = Math.floor((Date.now() - uploadStarted) / 1000);
+        attachBtn.textContent = `Processing ${secs}s...`;
+        modalUploadBtn.textContent = `Processing ${secs}s...`;
+        if (secs >= 45) uploadAbort.abort();
+      }, 1000);
+
+      function showUploadFailure(reason) {
+        showToast(reason, "error");
+        if (statusTurn) {
+          const body = statusTurn.querySelector(".ai-content");
+          if (body) {
+            body.innerHTML = "";
+            const card = document.createElement("div");
+            card.className = "recovery-card";
+            card.innerHTML =
+              `<div class="recovery-title">Upload could not finish</div>` +
+              `<div class="recovery-desc">${escapeHtml(reason)} Please upload the document again.</div>`;
+            const actions = document.createElement("div");
+            actions.className = "recovery-actions";
+            const btn = document.createElement("button");
+            btn.type = "button";
+            btn.className = "recovery-btn primary";
+            btn.textContent = "Upload Again";
+            btn.onclick = () => {
+              statusTurn.remove();
+              docUploadInput.click();
+            };
+            actions.appendChild(btn);
+            card.appendChild(actions);
+            body.appendChild(card);
+          }
+        }
       }
-      if (!document.getElementById("docs-modal").classList.contains("hidden")) {
-        loadDocsModal();
-      } else {
-        appendMessage("assistant", `Uploaded and indexed **${data.document.filename}** (${data.document.chunk_count} chunks). You can now ask Surya AI questions about it!`);
+
+      try {
+        const form = new FormData();
+        form.append("file", file);
+        const res = await fetch("/api/documents", { method: "POST", body: form, signal: uploadAbort.signal });
+        if (res.status === 401) {
+          if (statusTurn) statusTurn.remove();
+          showAuthScreen("Your session expired. Please log in again.");
+          return;
+        }
+        const rawText = await res.text();
+        let data = {};
+        try {
+          data = rawText ? JSON.parse(rawText) : {};
+        } catch {
+          data = { detail: rawText || "Unexpected server response." };
+        }
+        if (!res.ok) {
+          showUploadFailure(data.detail || `Server error (${res.status}) while processing ${file.name}.`);
+          return;
+        }
+        showToast(`Indexed ${data.document.filename} (${data.document.chunk_count} chunk(s))`, "success");
+        if (modalOpen) {
+          await loadDocsModal();
+        } else if (statusTurn) {
+          const msg = `Uploaded, scanned, and indexed **${data.document.filename}** (${data.document.chunk_count} chunk(s), ${data.document.char_count} chars). You can now ask Surya AI questions about it!`;
+          statusTurn.dataset.raw = msg;
+          const body = statusTurn.querySelector(".ai-content");
+          if (body) body.innerHTML = renderMarkdown(msg);
+        }
+      } catch (err) {
+        const reason =
+          err.name === "AbortError"
+            ? `Processing ${file.name} timed out — the server stopped responding.`
+            : `Upload failed (${err.message || "server stopped responding"}).`;
+        showUploadFailure(reason);
+      } finally {
+        clearInterval(uploadTimer);
+        attachBtn.disabled = false;
+        modalUploadBtn.disabled = false;
+        attachBtn.textContent = origAttachText;
+        modalUploadBtn.textContent = origModalText;
       }
     };
 
@@ -1710,27 +2166,85 @@
     // Knowledge Docs Modal
     const docsModal = document.getElementById("docs-modal");
     async function loadDocsModal() {
-      const res = await fetch("/api/documents");
-      const data = await res.json();
       const list = document.getElementById("docs-list");
-      list.innerHTML = data.documents.length ? "" : `<div style="color:var(--muted); font-size:0.86rem;">No documents uploaded yet.</div>`;
-      for (const d of data.documents) {
-        const row = document.createElement("div");
-        row.className = "modal-row";
-        row.innerHTML = `<span><strong>${escapeHtml(d.filename)}</strong> (${d.chunk_count} chunks)</span>`;
-        const del = document.createElement("button");
-        del.className = "icon-sm danger";
-        del.textContent = "Delete";
-        del.onclick = async () => {
-          await fetch(`/api/documents/${d.doc_id}`, { method: "DELETE" });
-          loadDocsModal();
-        };
-        row.appendChild(del);
-        list.appendChild(row);
+      try {
+        const res = await fetch("/api/documents");
+        if (res.status === 401) { showAuthScreen(); return; }
+        const data = await res.json();
+        const docs = Array.isArray(data.documents) ? data.documents : [];
+        list.innerHTML = docs.length ? "" : `<div style="color:var(--muted); font-size:0.86rem;">No documents uploaded yet.</div>`;
+        for (const d of docs) {
+          const row = document.createElement("div");
+          row.className = "modal-row";
+          row.innerHTML = `<span><strong>${escapeHtml(d.filename)}</strong> (${d.chunk_count} chunk(s), ${d.char_count} chars)</span>`;
+          const del = document.createElement("button");
+          del.className = "icon-sm danger";
+          del.textContent = "Delete";
+          del.onclick = async () => {
+            await fetch(`/api/documents/${d.doc_id}`, { method: "DELETE" });
+            loadDocsModal();
+          };
+          row.appendChild(del);
+          list.appendChild(row);
+        }
+      } catch (err) {
+        list.innerHTML = `<div style="color:#f87171; font-size:0.86rem;">Failed to load documents: ${escapeHtml(err.message || "Error")}</div>`;
       }
     }
     document.getElementById("open-docs-btn").onclick = () => { docsModal.classList.remove("hidden"); loadDocsModal(); };
     document.getElementById("close-docs-btn").onclick = () => docsModal.classList.add("hidden");
+
+    // Generated Files Modal (PDFs & Images)
+    const filesModal = document.getElementById("files-modal");
+    async function loadFilesModal() {
+      const list = document.getElementById("files-list");
+      const quotaEl = document.getElementById("image-quota-status");
+      try {
+        const res = await fetch("/api/files");
+        if (res.status === 401) { showAuthScreen(); return; }
+        const data = await res.json();
+        if (quotaEl && data.image_quota) {
+          const q = data.image_quota;
+          if (q.reached) {
+            quotaEl.style.color = "#f87171";
+            quotaEl.textContent = `Daily image quota reached (${q.used}/${q.limit} used today). Resets at 00:00 UTC.`;
+          } else {
+            quotaEl.style.color = "var(--accent-1)";
+            quotaEl.textContent = `Daily image quota: ${q.used}/${q.limit} used (${q.remaining} remaining today)`;
+          }
+        }
+        const files = Array.isArray(data.files) ? data.files : [];
+        list.innerHTML = files.length ? "" : `<div style="color:var(--muted); font-size:0.86rem;">No generated PDFs or images yet.</div>`;
+        for (const f of files) {
+          const row = document.createElement("div");
+          row.className = "modal-row";
+          const kb = Math.max(0.1, (f.size_bytes || 0) / 1024).toFixed(1);
+          row.innerHTML = `<span><strong>${escapeHtml(f.filename)}</strong> (${kb} KB)</span>`;
+          const actions = document.createElement("div");
+          actions.style.display = "flex";
+          actions.style.gap = "6px";
+          const dl = document.createElement("button");
+          dl.type = "button";
+          dl.className = "icon-sm";
+          dl.textContent = "Download";
+          dl.onclick = () => triggerDirectDownload(f.download_url || `${f.url}?download=1`, f.filename, dl);
+          const del = document.createElement("button");
+          del.className = "icon-sm danger";
+          del.textContent = "Delete";
+          del.onclick = async () => {
+            await fetch(`/api/files/${f.file_id}`, { method: "DELETE" });
+            loadFilesModal();
+          };
+          actions.append(dl, del);
+          row.appendChild(actions);
+          list.appendChild(row);
+        }
+      } catch (err) {
+        list.innerHTML = `<div style="color:#f87171; font-size:0.86rem;">Failed to load files: ${escapeHtml(err.message || "Error")}</div>`;
+      }
+    }
+    document.getElementById("open-files-btn").onclick = () => { filesModal.classList.remove("hidden"); loadFilesModal(); };
+    document.getElementById("close-files-btn").onclick = () => filesModal.classList.add("hidden");
 
     // Memory Modal
     const memModal = document.getElementById("mem-modal");
@@ -1774,6 +2288,7 @@
     function showAuthScreen(message = "") {
       currentUser = null;
       currentSessionId = null;
+      localStorage.removeItem("surya_last_session_id");
       appView.classList.add("hidden");
       authView.classList.remove("hidden");
       const preferredTab = localStorage.getItem("surya_has_account") ? "login" : "signup";
@@ -2063,6 +2578,11 @@
       document.getElementById("header-admin-btn").classList.toggle("hidden", !isAdmin);
       renderWelcome();
       await Promise.all([loadSessions(), loadBillingState()]);
+      const lastSid = localStorage.getItem("surya_last_session_id");
+      if (lastSid) {
+        const opened = await openSession(lastSid);
+        if (!opened) localStorage.removeItem("surya_last_session_id");
+      }
       messageInput.focus();
     }
 

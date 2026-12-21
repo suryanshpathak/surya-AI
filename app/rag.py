@@ -10,8 +10,12 @@ from datetime import datetime, timezone
 from pathlib import Path
 from uuid import uuid4
 
-import sqlite_vec
 from pypdf import PdfReader
+
+try:
+    import sqlite_vec
+except ImportError:
+    sqlite_vec = None
 
 from app.db import Database
 
@@ -21,78 +25,127 @@ MAX_DOC_BYTES = 10 * 1024 * 1024  # 10 MB
 EMBED_DIM = 128
 
 
-def _extract_docx_text(raw_bytes: bytes) -> str:
-    with zipfile.ZipFile(io.BytesIO(raw_bytes)) as zf:
-        xml_bytes = zf.read("word/document.xml")
+def _extract_xml_paragraphs(xml_bytes: bytes) -> list[str]:
+    ns = "{http://schemas.openxmlformats.org/wordprocessingml/2006/main}"
     root = ET.fromstring(xml_bytes)
-    paragraphs = []
-    for para in root.iter("{http://schemas.openxmlformats.org/wordprocessingml/2006/main}p"):
-        runs = [
-            node.text
-            for node in para.iter("{http://schemas.openxmlformats.org/wordprocessingml/2006/main}t")
-            if node.text
-        ]
+    paragraphs: list[str] = []
+    for para in root.iter(f"{ns}p"):
+        runs = [node.text for node in para.iter(f"{ns}t") if node.text]
         if runs:
-            paragraphs.append("".join(runs))
-    return "\n\n".join(paragraphs)
+            text = "".join(runs).strip()
+            if text:
+                paragraphs.append(text)
+    return paragraphs
+
+
+def _extract_docx_text(raw_bytes: bytes) -> str:
+    try:
+        with zipfile.ZipFile(io.BytesIO(raw_bytes)) as zf:
+            names = zf.namelist()
+            if "word/document.xml" not in names:
+                raise ValueError("Invalid DOCX file: missing word/document.xml.")
+            parts: list[str] = []
+            # Include headers, main body, footnotes, and footers when present.
+            ordered_parts = (
+                sorted(n for n in names if n.startswith("word/header") and n.endswith(".xml"))
+                + ["word/document.xml"]
+                + sorted(n for n in names if n.startswith("word/footnote") and n.endswith(".xml"))
+                + sorted(n for n in names if n.startswith("word/footer") and n.endswith(".xml"))
+            )
+            for part_name in ordered_parts:
+                try:
+                    parts.extend(_extract_xml_paragraphs(zf.read(part_name)))
+                except ET.ParseError as exc:
+                    if part_name == "word/document.xml":
+                        raise ValueError(f"Could not parse DOCX content: {exc}") from exc
+    except zipfile.BadZipFile as exc:
+        raise ValueError(
+            "Invalid or corrupted .docx file. If this is an old binary .doc file, please save it as .docx or .pdf."
+        ) from exc
+    return "\n\n".join(parts)
 
 
 def _extract_xlsx_text(raw_bytes: bytes) -> str:
-    with zipfile.ZipFile(io.BytesIO(raw_bytes)) as zf:
-        shared_strings: list[str] = []
-        if "xl/sharedStrings.xml" in zf.namelist():
-            ss_root = ET.fromstring(zf.read("xl/sharedStrings.xml"))
+    try:
+        with zipfile.ZipFile(io.BytesIO(raw_bytes)) as zf:
+            shared_strings: list[str] = []
             ns = "{http://schemas.openxmlformats.org/spreadsheetml/2006/main}"
-            for si in ss_root.iter(f"{ns}si"):
-                shared_strings.append("".join(t.text or "" for t in si.iter(f"{ns}t")))
+            if "xl/sharedStrings.xml" in zf.namelist():
+                ss_root = ET.fromstring(zf.read("xl/sharedStrings.xml"))
+                for si in ss_root.iter(f"{ns}si"):
+                    shared_strings.append("".join(t.text or "" for t in si.iter(f"{ns}t")))
 
-        sheet_names = sorted(
-            n for n in zf.namelist() if n.startswith("xl/worksheets/sheet") and n.endswith(".xml")
-        )
-        ns = "{http://schemas.openxmlformats.org/spreadsheetml/2006/main}"
-        lines: list[str] = []
-        for sname in sheet_names:
-            root = ET.fromstring(zf.read(sname))
-            lines.append(f"[{Path(sname).stem}]")
-            for row in root.iter(f"{ns}row"):
-                cells: list[str] = []
-                for c in row.iter(f"{ns}c"):
-                    ctype = c.attrib.get("t", "")
-                    val_el = c.find(f"{ns}v")
-                    if val_el is not None and val_el.text is not None:
-                        val = val_el.text
-                        if ctype == "s" and val.isdigit() and int(val) < len(shared_strings):
-                            val = shared_strings[int(val)]
-                        cells.append(val)
-                    else:
-                        inline_t = "".join(t.text or "" for t in c.iter(f"{ns}t"))
-                        if inline_t:
-                            cells.append(inline_t)
-                if cells:
-                    lines.append(" | ".join(cells))
-        return "\n".join(lines)
+            sheet_names = sorted(
+                n for n in zf.namelist() if n.startswith("xl/worksheets/sheet") and n.endswith(".xml")
+            )
+            lines: list[str] = []
+            for sname in sheet_names:
+                root = ET.fromstring(zf.read(sname))
+                lines.append(f"[{Path(sname).stem}]")
+                for row in root.iter(f"{ns}row"):
+                    cells: list[str] = []
+                    for c in row.iter(f"{ns}c"):
+                        ctype = c.attrib.get("t", "")
+                        val_el = c.find(f"{ns}v")
+                        if val_el is not None and val_el.text is not None:
+                            val = val_el.text
+                            if ctype == "s" and val.isdigit() and int(val) < len(shared_strings):
+                                val = shared_strings[int(val)]
+                            cells.append(val)
+                        else:
+                            inline_t = "".join(t.text or "" for t in c.iter(f"{ns}t"))
+                            if inline_t:
+                                cells.append(inline_t)
+                    if cells:
+                        lines.append(" | ".join(cells))
+            return "\n".join(lines)
+    except (zipfile.BadZipFile, ET.ParseError, KeyError) as exc:
+        raise ValueError(f"Invalid or corrupted .xlsx file: {exc}") from exc
+
+
+def _decode_text_bytes(raw_bytes: bytes) -> str:
+    if raw_bytes.startswith((b"\xff\xfe", b"\xfe\xff")):
+        return raw_bytes.decode("utf-16", errors="replace")
+    return raw_bytes.decode("utf-8-sig", errors="replace")
 
 
 def extract_document_text(filename: str, raw_bytes: bytes) -> str:
     """Extract readable plain text from uploaded PDF, DOCX, XLSX, or text documents."""
     ext = Path(filename).suffix.lower()
+    if ext == ".doc":
+        raise ValueError(
+            "Legacy .doc format is not supported. Please convert/save the file as .docx or .pdf and upload again."
+        )
     if ext not in ALLOWED_DOC_EXTENSIONS:
         raise ValueError(
             f"Unsupported file type '{ext}'. Allowed: {', '.join(sorted(ALLOWED_DOC_EXTENSIONS))}"
         )
+    if not raw_bytes:
+        raise ValueError("The uploaded file is empty.")
     if len(raw_bytes) > MAX_DOC_BYTES:
         raise ValueError("File exceeds maximum size of 10 MB.")
 
     if ext == ".pdf":
-        reader = PdfReader(io.BytesIO(raw_bytes))
-        pages = [(page.extract_text() or "").strip() for page in reader.pages]
-        text = "\n\n".join(p for p in pages if p)
+        try:
+            reader = PdfReader(io.BytesIO(raw_bytes))
+            if reader.is_encrypted:
+                raise ValueError("This PDF is password-protected/encrypted and cannot be scanned.")
+            pages = [(page.extract_text() or "").strip() for page in reader.pages]
+            text = "\n\n".join(p for p in pages if p)
+        except ValueError:
+            raise
+        except Exception as exc:
+            raise ValueError(f"Could not read PDF file: {exc}") from exc
+        if not text.strip():
+            raise ValueError(
+                "No readable text found in this PDF. Scanned/image-only PDFs cannot be extracted without OCR."
+            )
     elif ext == ".docx":
         text = _extract_docx_text(raw_bytes)
     elif ext == ".xlsx":
         text = _extract_xlsx_text(raw_bytes)
     else:
-        text = raw_bytes.decode("utf-8", errors="replace")
+        text = _decode_text_bytes(raw_bytes)
 
     cleaned = text.strip()
     if not cleaned:
@@ -160,7 +213,7 @@ class DocumentStore:
     def __init__(self, db_path: Path, database_url: str = "") -> None:
         self.db = Database(db_path=db_path, database_url=database_url)
         self._vec_enabled = False
-        if not self.db.is_postgres and self.db._sqlite_conn is not None:
+        if sqlite_vec is not None and not self.db.is_postgres and self.db._sqlite_conn is not None:
             try:
                 self.db._sqlite_conn.enable_load_extension(True)
                 sqlite_vec.load(self.db._sqlite_conn)
@@ -222,22 +275,26 @@ class DocumentStore:
             commit=True,
         )
 
-        for idx, chunk_str in enumerate(chunks):
-            vec_blob = _pack_f32(embed_text(chunk_str))
-            chunk_id = self.db.insert_returning_id(
-                """
-                INSERT INTO document_chunks (doc_id, user_id, filename, chunk_index, content, embedding)
-                VALUES (?, ?, ?, ?, ?, ?)
-                """,
-                (doc_id, user_id, safe_name, idx, chunk_str, vec_blob),
-                id_col="chunk_id",
-            )
-            if self._vec_enabled and chunk_id:
-                self.db.execute(
-                    "INSERT INTO vec_chunks (chunk_id, embedding) VALUES (?, ?)",
-                    (chunk_id, vec_blob),
-                    commit=True,
+        try:
+            for idx, chunk_str in enumerate(chunks):
+                vec_blob = _pack_f32(embed_text(chunk_str))
+                chunk_id = self.db.insert_returning_id(
+                    """
+                    INSERT INTO document_chunks (doc_id, user_id, filename, chunk_index, content, embedding)
+                    VALUES (?, ?, ?, ?, ?, ?)
+                    """,
+                    (doc_id, user_id, safe_name, idx, chunk_str, vec_blob),
+                    id_col="chunk_id",
                 )
+                if self._vec_enabled and chunk_id:
+                    self.db.execute(
+                        "INSERT INTO vec_chunks (chunk_id, embedding) VALUES (?, ?)",
+                        (chunk_id, vec_blob),
+                        commit=True,
+                    )
+        except Exception:
+            self.delete_document(user_id, doc_id)
+            raise
 
         return {
             "doc_id": doc_id,
@@ -271,6 +328,46 @@ class DocumentStore:
         self.db.execute("DELETE FROM user_documents WHERE doc_id = ? AND user_id = ?", (doc_id, user_id), commit=True)
         return True
 
+    def get_document_chunks(
+        self,
+        user_id: str,
+        filename: str = "",
+        start_chunk: int = 0,
+        limit: int = 6,
+    ) -> list[dict]:
+        """Return ordered chunks for a user's document (defaults to most recently uploaded)."""
+        docs = self.list_documents(user_id)
+        if not docs:
+            return []
+
+        target_doc = None
+        cleaned_name = filename.strip().lower()
+        if cleaned_name:
+            for d in docs:
+                if d["filename"].lower() == cleaned_name:
+                    target_doc = d
+                    break
+            if target_doc is None:
+                for d in docs:
+                    if cleaned_name in d["filename"].lower():
+                        target_doc = d
+                        break
+        else:
+            target_doc = docs[0]
+
+        if target_doc is None:
+            return []
+
+        safe_start = max(0, int(start_chunk))
+        safe_limit = max(1, min(int(limit), 12))
+        rows = self.db.fetchall(
+            "SELECT filename, chunk_index, content FROM document_chunks "
+            "WHERE user_id = ? AND doc_id = ? AND chunk_index >= ? "
+            "ORDER BY chunk_index ASC LIMIT ?",
+            (user_id, target_doc["doc_id"], safe_start, safe_limit),
+        )
+        return rows
+
     def search(self, user_id: str, query: str, top_k: int = 4) -> list[dict]:
         """Rank user document chunks using hybrid semantic similarity + BM25."""
         rows = self.db.fetchall(
@@ -282,22 +379,32 @@ class DocumentStore:
 
         vec_scores: dict[int, float] = {}
         q_vec = embed_text(query) if query.strip() else []
+        user_chunk_ids = {int(r["chunk_id"]) for r in rows}
         if self._vec_enabled and q_vec:
             q_blob = _pack_f32(q_vec)
-            limit = min(max(top_k * 5, 20), len(rows))
-            vec_rows = self.db.fetchall(
-                "SELECT chunk_id, distance FROM vec_chunks WHERE embedding MATCH ? AND k = ?",
-                (q_blob, limit),
-            )
-            for vr in vec_rows:
-                sim = max(0.0, 1.0 - (float(vr["distance"]) ** 2) / 2.0)
-                vec_scores[int(vr["chunk_id"])] = sim
-        elif q_vec:
+            limit = min(max(top_k * 5, 20), max(len(rows), 20))
+            try:
+                vec_rows = self.db.fetchall(
+                    "SELECT chunk_id, distance FROM vec_chunks WHERE embedding MATCH ? AND k = ?",
+                    (q_blob, limit),
+                )
+                for vr in vec_rows:
+                    cid = int(vr["chunk_id"])
+                    if cid in user_chunk_ids:
+                        sim = max(0.0, 1.0 - (float(vr["distance"]) ** 2) / 2.0)
+                        vec_scores[cid] = sim
+            except Exception:
+                vec_scores = {}
+
+        if q_vec:
+            # Ensure every chunk belonging to this user is scored even if vec_chunks
+            # returned other users' chunks or is out of sync (e.g. Postgres/SQLite migration).
             for r in rows:
-                if r.get("embedding"):
+                cid = int(r["chunk_id"])
+                if cid not in vec_scores and r.get("embedding"):
                     c_vec = _unpack_f32(r["embedding"])
                     sim = max(0.0, sum(a * b for a, b in zip(q_vec, c_vec)))
-                    vec_scores[int(r["chunk_id"])] = sim
+                    vec_scores[cid] = sim
 
         q_tokens = _tokenize(query)
         docs_tokens = [_tokenize(r["content"]) for r in rows]

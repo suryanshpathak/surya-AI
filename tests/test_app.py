@@ -16,13 +16,23 @@ from app.memory import NoteStore, export_json_backup
 from app.ratelimit import SlidingWindowLimiter
 from app.server import create_app
 from app.tools import (
+    active_api_key,
+    active_daily_image_limit,
+    active_doc_store,
+    active_file_store,
+    active_generated_files,
     active_user_id,
     calculate,
     fetch_webpage,
+    generate_image,
+    generate_pdf,
+    list_my_documents,
     list_notes,
+    read_my_document,
     read_note,
     run_python_code,
     save_note,
+    search_my_documents,
 )
 
 
@@ -183,11 +193,14 @@ def test_full_auth_rag_streaming_export_reset_and_isolation(tmp_path: Path, monk
         mem_id = mem_res.json()["memory"]["memory_id"]
         assert len(client.get("/api/memories").json()["memories"]) == 1
 
-        # Stream chat via SSE
+        # Stream chat via SSE (verify keepalive headers + initial processing status)
         with client.stream("POST", "/api/chat/stream", json={"message": "Stream hello", "topic": "RAG"}) as s_resp:
             assert s_resp.status_code == 200
+            assert "no-cache" in s_resp.headers.get("cache-control", "")
+            assert s_resp.headers.get("x-accel-buffering") == "no"
             raw_stream = "".join(s_resp.iter_text())
         events = [json.loads(line[6:]) for line in raw_stream.splitlines() if line.startswith("data: ")]
+        assert any(e["type"] == "status" and "Processing" in e["text"] for e in events)
         done_evt = [e for e in events if e["type"] == "done"][-1]
         sid = done_evt["session_id"]
         assert "User works on Surya AI" in done_evt["reply"]
@@ -244,6 +257,7 @@ def test_full_auth_rag_streaming_export_reset_and_isolation(tmp_path: Path, monk
 
     users.close()
     agent.close()
+
 
 
 def test_surya_models_quota_restriction_and_razorpay_upgrade(tmp_path: Path, monkeypatch) -> None:
@@ -416,6 +430,7 @@ def test_surya_models_quota_restriction_and_razorpay_upgrade(tmp_path: Path, mon
     agent.close()
 
 
+
 def test_xlsx_vector_rag_share_and_feedback(tmp_path: Path, monkeypatch) -> None:
     settings = make_test_settings(tmp_path, admin_email="admin@example.com")
     agent = ProjectAgent(settings=settings, llm=FakeChatModel())
@@ -498,6 +513,7 @@ def test_xlsx_vector_rag_share_and_feedback(tmp_path: Path, monkeypatch) -> None
     billing.close()
     users.close()
     agent.close()
+
 
 
 def test_email_verification_and_google_oauth(tmp_path: Path, monkeypatch) -> None:
@@ -596,6 +612,7 @@ def test_email_verification_and_google_oauth(tmp_path: Path, monkeypatch) -> Non
     billing.close()
     users.close()
     agent.close()
+
 
 
 def test_admin_dashboard_docx_rag_policies_and_order_sync(tmp_path: Path, monkeypatch) -> None:
@@ -732,6 +749,7 @@ def test_admin_dashboard_docx_rag_policies_and_order_sync(tmp_path: Path, monkey
     agent.close()
 
 
+
 def test_db_notes_isolation_and_postgres_url_helper(tmp_path: Path) -> None:
     assert normalize_postgres_url("postgres://u:p@h/db") == "postgresql://u:p@h/db"
     assert (
@@ -750,3 +768,563 @@ def test_db_notes_isolation_and_postgres_url_helper(tmp_path: Path) -> None:
     assert snap.exists()
     assert "Deploy Postgres" in snap.read_text(encoding="utf-8")
     notes.close()
+
+
+def test_rag_doc_awareness_generic_queries_isolation_and_bad_uploads(tmp_path: Path) -> None:
+    settings = make_test_settings(tmp_path)
+    agent = ProjectAgent(settings=settings, llm=FakeChatModel())
+    users = UserStore(settings.db_path)
+    app = create_app(custom_agent=agent, custom_settings=settings, custom_user_store=users)
+
+    # Multi-user vector isolation: User A uploads many chunks, User B uploads 1 chunk.
+    large_text = "\n\n".join(f"Section {i}: alpha beta gamma delta epsilon " + ("x" * 700) for i in range(12))
+    agent.documents.add_document("user-a", "large_a.txt", large_text.encode("utf-8"))
+    agent.documents.add_document(
+        "user-b",
+        "resume_b.txt",
+        b"Priya Nair is a backend engineer specializing in FastAPI and PostgreSQL.",
+    )
+
+    # Direct search for User B must still find User B's chunk
+    b_hits = agent.documents.search("user-b", "FastAPI")
+    assert len(b_hits) == 1
+    assert b_hits[0]["filename"] == "resume_b.txt"
+
+    # Generic query via search_my_documents returns doc inventory + opening chunks instead of "not found"
+    t_uid = active_user_id.set("user-b")
+    t_doc = active_doc_store.set(agent.documents)
+    try:
+        listed = list_my_documents.invoke({})
+        assert "resume_b.txt" in listed
+        assert "large_a.txt" not in listed
+
+        read_res = read_my_document.invoke({"filename": "resume_b.txt"})
+        assert "Priya Nair" in read_res
+
+        generic_res = search_my_documents.invoke({"query": "summarize the uploaded document"})
+        assert "resume_b.txt" in generic_res
+        assert "Priya Nair" in generic_res
+        assert "No documents have been uploaded" not in generic_res
+    finally:
+        active_doc_store.reset(t_doc)
+        active_user_id.reset(t_uid)
+
+    # System prompt injects the user's uploaded documents automatically
+    reply = agent.chat(session_id="doc-s1", message="explain this file", user_id="user-b")
+    assert "resume_b.txt" in reply
+    assert "large_a.txt" not in reply
+
+    # Upload validation returns 400 (never 500) for corrupt DOCX, legacy .doc, and empty files
+    with TestClient(app) as client:
+        assert client.post(
+            "/api/auth/signup",
+            json={"name": "Doc Tester", "email": "doc@example.com", "password": "Password123"},
+        ).status_code == 201
+        assert client.post(
+            "/api/auth/login",
+            json={"email": "doc@example.com", "password": "Password123"},
+        ).status_code == 200
+
+        legacy = client.post(
+            "/api/documents",
+            files={"file": ("old.doc", b"fake binary doc", "application/msword")},
+        )
+        assert legacy.status_code == 400
+        assert ".docx" in legacy.json()["detail"]
+
+        corrupt_docx = client.post(
+            "/api/documents",
+            files={
+                "file": (
+                    "broken.docx",
+                    b"not a zip file",
+                    "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+                )
+            },
+        )
+        assert corrupt_docx.status_code == 400
+
+        empty_txt = client.post(
+            "/api/documents",
+            files={"file": ("empty.txt", b"", "text/plain")},
+        )
+        assert empty_txt.status_code == 400
+
+        # DOCX with header + body XML both extracted
+        docx_buf = io.BytesIO()
+        with zipfile.ZipFile(docx_buf, "w") as zf:
+            zf.writestr(
+                "word/header1.xml",
+                '<?xml version="1.0" encoding="UTF-8"?>'
+                '<w:hdr xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">'
+                "<w:p><w:r><w:t>HEADER-MARKER-77</w:t></w:r></w:p>"
+                "</w:hdr>",
+            )
+            zf.writestr(
+                "word/document.xml",
+                '<?xml version="1.0" encoding="UTF-8"?>'
+                '<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">'
+                "<w:body><w:p><w:r><w:t>Body text about Project Surya.</w:t></w:r></w:p></w:body>"
+                "</w:document>",
+            )
+        good_docx = client.post(
+            "/api/documents",
+            files={
+                "file": (
+                    "with_header.docx",
+                    docx_buf.getvalue(),
+                    "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+                )
+            },
+        )
+        assert good_docx.status_code == 201
+        me = client.get("/api/auth/me").json()["user"]
+        hdr_hits = agent.documents.search(me["user_id"], "HEADER-MARKER-77")
+        assert len(hdr_hits) == 1
+        assert "HEADER-MARKER-77" in hdr_hits[0]["content"]
+
+    users.close()
+    agent.close()
+
+
+
+def test_generate_pdf_and_image_tools_endpoints_and_isolation(tmp_path: Path, monkeypatch) -> None:
+    from PIL import Image
+    from pypdf import PdfReader
+
+    # Deterministic tiny PNG bytes for image generation mock
+    img_buf = io.BytesIO()
+    Image.new("RGB", (64, 64), color=(37, 99, 235)).save(img_buf, format="PNG")
+    fake_png = img_buf.getvalue()
+
+    monkeypatch.setattr(
+        "app.tools.generate_image_bytes",
+        lambda prompt, api_key, model="gemini-3.1-flash-lite-image", aspect_ratio="1:1", **_k: (fake_png, "image/png"),
+    )
+
+    class _PdfGenFakeLLM:
+        def __init__(self) -> None:
+            self.step = 0
+
+        def bind_tools(self, _tools):
+            return self
+
+        def invoke(self, messages):
+            self.step += 1
+            if self.step == 1:
+                return AIMessage(
+                    content="",
+                    tool_calls=[
+                        {
+                            "name": "generate_pdf",
+                            "args": {
+                                "title": "Updated Proposal",
+                                "filename": "proposal_v2.pdf",
+                                "content": "## Summary\n\nRevenue target updated to **Rs. 12 Lakh**.",
+                            },
+                            "id": "call_pdf_1",
+                            "type": "tool_call",
+                        }
+                    ],
+                )
+            # Intentionally omit link to verify ProjectAgent._append_missing_file_links safety net
+            return AIMessage(content="Here is your updated PDF proposal.")
+
+    settings = make_test_settings(tmp_path)
+    agent = ProjectAgent(settings=settings, llm=_PdfGenFakeLLM())
+    users = UserStore(settings.db_path)
+    app = create_app(custom_agent=agent, custom_settings=settings, custom_user_store=users)
+
+    with TestClient(app) as client:
+        assert client.post(
+            "/api/auth/signup",
+            json={"name": "Creator", "email": "creator@example.com", "password": "Password123"},
+        ).status_code == 201
+        assert client.post(
+            "/api/auth/login",
+            json={"email": "creator@example.com", "password": "Password123"},
+        ).status_code == 200
+        creator = client.get("/api/auth/me").json()["user"]
+
+        # Direct tool test: generate image then embed it into an updated PDF
+        sink: list[dict] = []
+        t_uid = active_user_id.set(creator["user_id"])
+        t_fs = active_file_store.set(agent.files)
+        t_sink = active_generated_files.set(sink)
+        t_key = active_api_key.set("test-key")
+        try:
+            img_msg = generate_image.invoke({"prompt": "Clean blue geometric banner", "filename": "banner.png"})
+            assert "Generated image 'banner.png'" in img_msg
+            img_id = sink[0]["file_id"]
+
+            pdf_msg = generate_pdf.invoke(
+                {
+                    "title": "Project Surya Report",
+                    "subtitle": "Updated Edition",
+                    "filename": "surya_report_updated.pdf",
+                    "content": (
+                        "# Overview\n\nUpdated with **Q4 metrics** and *new banner*.\n\n"
+                        "| Metric | Value |\n| --- | --- |\n| Growth | 42% |\n\n"
+                        "- Item one\n- Item two\n\n"
+                        "```python\nprint('ok')\n```"
+                    ),
+                    "image_file_ids": [img_id],
+                }
+            )
+            assert "Generated PDF 'surya_report_updated.pdf'" in pdf_msg
+            pdf_id = sink[1]["file_id"]
+        finally:
+            active_api_key.reset(t_key)
+            active_generated_files.reset(t_sink)
+            active_file_store.reset(t_fs)
+            active_user_id.reset(t_uid)
+
+        # Listing and downloading generated files works for owner
+        files_list = client.get("/api/files").json()["files"]
+        assert len(files_list) == 2
+
+        img_inline = client.get(f"/api/files/{img_id}")
+        assert img_inline.status_code == 200
+        assert img_inline.headers["content-type"] == "image/png"
+        assert "inline" in img_inline.headers["content-disposition"]
+        assert img_inline.content == fake_png
+
+        img_dl = client.get(f"/api/files/{img_id}?download=1")
+        assert img_dl.status_code == 200
+        assert "attachment" in img_dl.headers["content-disposition"]
+
+        pdf_dl = client.get(f"/api/files/{pdf_id}")
+        assert pdf_dl.status_code == 200
+        assert pdf_dl.headers["content-type"] == "application/pdf"
+        assert "attachment" in pdf_dl.headers["content-disposition"]
+        assert pdf_dl.content.startswith(b"%PDF")
+        extracted = "\n".join((p.extract_text() or "") for p in PdfReader(io.BytesIO(pdf_dl.content)).pages)
+        assert "Project Surya Report" in extracted
+        assert "Q4 metrics" in extracted
+        assert "42%" in extracted
+
+        # Streaming chat emits `file` event and auto-appends download link even if model forgets
+        with client.stream("POST", "/api/chat/stream", json={"message": "Update my proposal PDF"}) as s_resp:
+            assert s_resp.status_code == 200
+            raw_stream = "".join(s_resp.iter_text())
+        events = [json.loads(line[6:]) for line in raw_stream.splitlines() if line.startswith("data: ")]
+        file_evts = [e for e in events if e["type"] == "file"]
+        done_evt = [e for e in events if e["type"] == "done"][-1]
+        assert len(file_evts) == 1
+        assert file_evts[0]["file"]["filename"] == "proposal_v2.pdf"
+        assert f"/api/files/{file_evts[0]['file']['file_id']}" in done_evt["reply"]
+
+        # Another user cannot view, download, or delete Creator's generated files
+        with TestClient(app) as other:
+            assert other.post(
+                "/api/auth/signup",
+                json={"name": "Other", "email": "other@example.com", "password": "Password123"},
+            ).status_code == 201
+            assert other.post(
+                "/api/auth/login",
+                json={"email": "other@example.com", "password": "Password123"},
+            ).status_code == 200
+            assert other.get("/api/files").json()["files"] == []
+            assert other.get(f"/api/files/{pdf_id}").status_code == 404
+            assert other.get(f"/api/files/{img_id}").status_code == 404
+            assert other.delete(f"/api/files/{pdf_id}").status_code == 404
+
+        # Owner can delete
+        assert client.delete(f"/api/files/{img_id}").status_code == 200
+        assert client.get(f"/api/files/{img_id}").status_code == 404
+
+    users.close()
+    agent.close()
+
+
+
+def test_llm_503_retry_and_fallback_models(tmp_path: Path, monkeypatch) -> None:
+    monkeypatch.setattr("app.agent.time.sleep", lambda _s: None)
+    settings = make_test_settings(tmp_path)
+    agent = ProjectAgent(settings=settings, llm=FakeChatModel())
+
+    class _OverloadedLLM:
+        def __init__(self) -> None:
+            self.calls = 0
+
+        def invoke(self, _messages):
+            self.calls += 1
+            raise RuntimeError(
+                "503 UNAVAILABLE. {'error': {'code': 503, 'message': 'This model is currently experiencing high demand.', 'status': 'UNAVAILABLE'}}"
+            )
+
+    class _HealthyFallbackLLM:
+        def invoke(self, _messages):
+            return AIMessage(content="Recovered via fallback model!")
+
+    overloaded = _OverloadedLLM()
+    agent._llm_candidates["surya-mini"] = [
+        ("gemini-3.5-flash-lite", overloaded),
+        ("gemini-2.5-flash", _HealthyFallbackLLM()),
+    ]
+    reply = agent.chat(session_id="fb-1", message="Hello", user_id="u1")
+    assert reply == "Recovered via fallback model!"
+    assert overloaded.calls == 2  # retried primary once before falling back
+
+    # If every model is overloaded, return a friendly error instead of raw JSON dict
+    agent._llm_candidates["surya-mini"] = [
+        ("gemini-3.5-flash-lite", _OverloadedLLM()),
+        ("gemini-3.1-flash-lite", _OverloadedLLM()),
+    ]
+    try:
+        agent.chat(session_id="fb-2", message="Hello", user_id="u1")
+        raise AssertionError("Expected RuntimeError when all models fail")
+    except RuntimeError as exc:
+        assert "high demand" in str(exc).lower()
+        assert "gemini-3.5-flash-lite (503)" in str(exc)
+        assert "gemini-3.1-flash-lite (503)" in str(exc)
+        assert "{'error':" not in str(exc)
+
+    agent.close()
+
+
+def test_daily_image_quota_20_per_day_and_isolation(tmp_path: Path, monkeypatch) -> None:
+    from PIL import Image
+
+    img_buf = io.BytesIO()
+    Image.new("RGB", (32, 32), color=(16, 185, 129)).save(img_buf, format="PNG")
+    fake_png = img_buf.getvalue()
+    monkeypatch.setattr(
+        "app.tools.generate_image_bytes",
+        lambda prompt, api_key, model="gemini-3.1-flash-lite-image", aspect_ratio="1:1", **_k: (fake_png, "image/png"),
+    )
+
+    settings = make_test_settings(tmp_path)
+    agent = ProjectAgent(settings=settings, llm=FakeChatModel())
+    users = UserStore(settings.db_path)
+    app = create_app(custom_agent=agent, custom_settings=settings, custom_user_store=users)
+
+    with TestClient(app) as client:
+        assert client.post(
+            "/api/auth/signup",
+            json={"name": "Img User", "email": "imguser@example.com", "password": "Password123"},
+        ).status_code == 201
+        assert client.post(
+            "/api/auth/login",
+            json={"email": "imguser@example.com", "password": "Password123"},
+        ).status_code == 200
+        me = client.get("/api/auth/me").json()["user"]
+
+        sink: list[dict] = []
+        t_uid = active_user_id.set(me["user_id"])
+        t_fs = active_file_store.set(agent.files)
+        t_sink = active_generated_files.set(sink)
+        t_key = active_api_key.set("test-key")
+        t_lim = active_daily_image_limit.set(20)
+        try:
+            for i in range(20):
+                out = generate_image.invoke({"prompt": f"test image {i}", "filename": f"img_{i}.png"})
+                assert f"Daily image quota: {i + 1}/20 used" in out
+
+            # Delete one generated image — must NOT reset the daily quota
+            assert client.delete(f"/api/files/{sink[0]['file_id']}").status_code == 200
+
+            # 21st image must be rejected with quota reached message
+            blocked = generate_image.invoke({"prompt": "one too many", "filename": "img_21.png"})
+            assert "quota reached (20/20" in blocked.lower()
+            assert len(sink) == 20
+        finally:
+            active_daily_image_limit.reset(t_lim)
+            active_api_key.reset(t_key)
+            active_generated_files.reset(t_sink)
+            active_file_store.reset(t_fs)
+            active_user_id.reset(t_uid)
+
+        # /api/files and /api/usage report quota reached accurately
+        files_q = client.get("/api/files").json()["image_quota"]
+        assert files_q == {"used": 20, "limit": 20, "remaining": 0, "reached": True}
+        usage_q = client.get("/api/usage").json()["image_quota"]
+        assert usage_q == {"used": 20, "limit": 20, "remaining": 0, "reached": True}
+
+        # Another user has their own fresh 0/20 quota
+        assert agent.files.get_daily_image_quota("other-user-id", daily_limit=20) == {
+            "used": 0,
+            "limit": 20,
+            "remaining": 20,
+            "reached": False,
+        }
+
+    users.close()
+    agent.close()
+
+
+
+def test_cloudflare_workers_ai_image_generation(monkeypatch) -> None:
+    import base64
+    from PIL import Image
+    from app.generators import generate_image_bytes
+
+    jpg_buf = io.BytesIO()
+    Image.new("RGB", (16, 16), color=(234, 88, 12)).save(jpg_buf, format="JPEG")
+    raw_jpg = jpg_buf.getvalue()
+    png_buf = io.BytesIO()
+    Image.new("RGB", (16, 16), color=(59, 130, 246)).save(png_buf, format="PNG")
+    raw_png = png_buf.getvalue()
+
+    captured: list[dict] = []
+
+    class _FakeResp:
+        def __init__(self, status_code=200, headers=None, content=b"", json_data=None, text=""):
+            self.status_code = status_code
+            self.headers = headers or {}
+            self.content = content
+            self._json = json_data or {}
+            self.text = text
+
+        def json(self):
+            return self._json
+
+    def _mock_post(_self, url, headers=None, json=None):
+        captured.append({"url": url, "headers": headers, "json": json})
+        if len(captured) == 1:
+            return _FakeResp(
+                headers={"content-type": "application/json"},
+                json_data={"success": True, "result": {"image": base64.b64encode(raw_jpg).decode("ascii")}},
+            )
+        return _FakeResp(headers={"content-type": "image/png"}, content=raw_png)
+
+    monkeypatch.setattr("app.generators.httpx.Client.post", _mock_post)
+
+    # 1. JSON base64 JPEG response from flux-1-schnell
+    out_bytes, mime = generate_image_bytes(
+        prompt="A golden sunrise over mountains",
+        api_key="",
+        cf_account_id="acc_123",
+        cf_api_token="tok_xyz",
+    )
+    assert out_bytes == raw_jpg
+    assert mime == "image/jpeg"
+    assert "acc_123/ai/run/@cf/black-forest-labs/flux-1-schnell" in captured[0]["url"]
+    assert captured[0]["headers"]["Authorization"] == "Bearer tok_xyz"
+    assert captured[0]["json"]["steps"] == 4
+
+    # 2. Direct binary image/png response support
+    out_png, mime_png = generate_image_bytes(
+        prompt="A blue robot",
+        api_key="",
+        cf_account_id="acc_123",
+        cf_api_token="tok_xyz",
+        cf_image_model="@cf/stabilityai/stable-diffusion-xl-base-1.0",
+    )
+    assert out_png == raw_png
+    assert mime_png == "image/png"
+    assert "steps" not in captured[1]["json"]
+
+    # 3. Missing credentials raises helpful ValueError
+    try:
+        generate_image_bytes(prompt="No creds", api_key="")
+        raise AssertionError("Expected ValueError when no provider is configured")
+    except ValueError as exc:
+        assert "CF_ACCOUNT_ID" in str(exc)
+
+
+def test_edit_attached_image_tool_and_history_extraction(tmp_path: Path, monkeypatch) -> None:
+    import base64
+    from PIL import Image
+    from app.generators import _resize_reference_image
+
+    # 1. Verify reference image resizing caps both sides below 512px
+    big_buf = io.BytesIO()
+    Image.new("RGBA", (1200, 800), color=(30, 64, 175, 255)).save(big_buf, format="PNG")
+    resized_bytes, resized_mime = _resize_reference_image(big_buf.getvalue(), max_side=511)
+    assert resized_mime == "image/jpeg"
+    resized_img = Image.open(io.BytesIO(resized_bytes))
+    assert max(resized_img.size) <= 511
+
+    # 2. Mock Cloudflare FLUX.2 Klein 4B multipart edit call
+    out_buf = io.BytesIO()
+    Image.new("RGB", (64, 64), color=(15, 23, 42)).save(out_buf, format="JPEG")
+    edited_jpg = out_buf.getvalue()
+    seen_calls: list[dict] = []
+
+    class _FakeEditResp:
+        status_code = 200
+        headers = {"content-type": "application/json"}
+        text = ""
+
+        def json(self):
+            return {"success": True, "result": {"image": base64.b64encode(edited_jpg).decode("ascii")}}
+
+    def _mock_post(_self, url, headers=None, data=None, files=None):
+        seen_calls.append({"url": url, "headers": headers, "data": data, "files": files})
+        return _FakeEditResp()
+
+    monkeypatch.setattr("app.generators.httpx.Client.post", _mock_post)
+
+    class _EditPhotoFakeLLM:
+        def __init__(self) -> None:
+            self.step = 0
+
+        def bind_tools(self, _tools):
+            return self
+
+        def invoke(self, messages):
+            self.step += 1
+            if self.step == 1:
+                return AIMessage(
+                    content="",
+                    tool_calls=[
+                        {
+                            "name": "edit_attached_image",
+                            "args": {
+                                "prompt": "Keep face, replace beach background with office, add navy blazer",
+                                "filename": "linkedin_headshot.jpg",
+                            },
+                            "id": "call_edit_1",
+                            "type": "tool_call",
+                        }
+                    ],
+                )
+            return AIMessage(content="Your updated LinkedIn headshot is ready below!")
+
+    base = make_test_settings(tmp_path)
+    settings = Settings(
+        **{
+            **base.__dict__,
+            "cf_account_id": "acc_edit_1",
+            "cf_api_token": "tok_edit_1",
+        }
+    )
+    agent = ProjectAgent(settings=settings, llm=_EditPhotoFakeLLM())
+
+    src_b64 = base64.b64encode(big_buf.getvalue()).decode("ascii")
+    # Turn 1 attaches image; Turn 2 asks to edit it without re-attaching
+    events = list(
+        agent.stream_chat(
+            session_id="edit-s1",
+            message="Make this a LinkedIn headshot with a navy blazer and office background",
+            user_id="user-edit-1",
+            images=[{"mime_type": "image/png", "data": src_b64}],
+        )
+    )
+    file_evts = [e for e in events if e["type"] == "file"]
+    done_evt = [e for e in events if e["type"] == "done"][-1]
+    assert len(seen_calls) == 1
+    assert "flux-2-klein-4b" in seen_calls[0]["url"]
+    assert "input_image_0" in seen_calls[0]["files"]
+    assert len(file_evts) == 1
+    assert file_evts[0]["file"]["filename"] == "linkedin_headshot.jpg"
+    assert f"/api/files/{file_evts[0]['file']['file_id']}" in done_evt["reply"]
+    assert agent.files.get_daily_image_quota("user-edit-1", 20)["used"] == 1
+
+    # Verify follow-up turn without new images still finds the previous HumanMessage's image
+    from app.agent import _extract_latest_images
+    snap = agent._graph.get_state({"configurable": {"thread_id": "edit-s1"}})
+    recovered = _extract_latest_images(list(snap.values["messages"]))
+    assert len(recovered) == 1
+    assert recovered[0]["mime_type"] == "image/png"
+
+    # Verify get_history preserves attached user images AND recovers generated file tags from ToolMessage
+    hist = agent.get_history("edit-s1")
+    assert len(hist) == 2
+    assert hist[0]["role"] == "user"
+    assert len(hist[0].get("images", [])) == 1
+    assert hist[0]["images"][0].startswith("data:image/png;base64,")
+    assert f"/api/files/{file_evts[0]['file']['file_id']}" in hist[1]["content"]
+
+    agent.close()
