@@ -196,11 +196,14 @@
       cursor: pointer;
       font-size: 0.85rem;
       color: #cbd5e1;
+      user-select: none;
+      -webkit-user-select: none;
+      transition: background 0.12s ease;
     }
     .session-item:hover { background: var(--surface); }
     .session-item.active { background: var(--surface-2); color: var(--text); font-weight: 500; }
-    .session-title { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; flex: 1; }
-    .session-actions { display: flex; gap: 2px; opacity: 0; }
+    .session-title { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; flex: 1; pointer-events: none; }
+    .session-actions { display: flex; gap: 2px; opacity: 0; flex-shrink: 0; }
     .session-item:hover .session-actions, .session-item.active .session-actions { opacity: 1; }
     .icon-sm {
       background: transparent;
@@ -1204,6 +1207,8 @@
     let billingState = null;
     let pendingImages = [];
     let activeAbortController = null;
+    let openSessionController = null;
+    let openSessionSeq = 0;
 
     function showToast(msg, type = "success") {
       const t = document.getElementById("toast");
@@ -1320,7 +1325,7 @@
             const fname = alt || "generated_image.png";
             return (
               `<figure class="gen-img-wrap" data-file-url="${url}">` +
-              `<img class="gen-img" src="${url}" alt="${fname}" loading="lazy" />` +
+              `<img class="gen-img" src="${url}" alt="${fname}" decoding="async" />` +
               `<button type="button" class="file-download-btn direct-dl-btn" data-dl-url="${url}?download=1" data-dl-name="${fname}">Download Image</button>` +
               `</figure>`
             );
@@ -1626,24 +1631,36 @@
       });
     }
 
+    function setActiveSessionRow(sessionId) {
+      sessionsList.querySelectorAll(".session-item").forEach((el) => {
+        el.classList.toggle("active", el.dataset.sessionId === sessionId);
+      });
+    }
+
     async function loadSessions() {
       const q = encodeURIComponent(searchSessionsInput.value.trim());
       const res = await fetch(`/api/sessions?q=${q}`);
       if (res.status === 401) { showAuthScreen(); return; }
+      if (!res.ok) return;
       const data = await res.json();
       sessionsList.innerHTML = "";
       for (const s of data.sessions) {
         const item = document.createElement("div");
         item.className = `session-item ${s.session_id === currentSessionId ? "active" : ""}`;
+        item.dataset.sessionId = s.session_id;
         const title = document.createElement("span");
         title.className = "session-title";
         title.textContent = s.title || "New chat";
-        item.onclick = () => openSession(s.session_id);
+        item.addEventListener("click", (e) => {
+          if (e.target.closest(".session-actions")) return;
+          openSession(s.session_id);
+        });
 
         const actions = document.createElement("div");
         actions.className = "session-actions";
 
         const ren = document.createElement("button");
+        ren.type = "button";
         ren.className = "icon-sm";
         ren.textContent = "Edit";
         ren.onclick = async (e) => {
@@ -1659,6 +1676,7 @@
         };
 
         const del = document.createElement("button");
+        del.type = "button";
         del.className = "icon-sm danger";
         del.textContent = "x";
         del.onclick = async (e) => {
@@ -1675,35 +1693,81 @@
     }
 
     async function openSession(sessionId) {
-      const res = await fetch(`/api/sessions/${sessionId}`);
-      if (res.status === 401) { showAuthScreen(); return false; }
-      if (!res.ok) return false;
-      const data = await res.json();
-      currentSessionId = data.session_id;
-      localStorage.setItem("surya_last_session_id", currentSessionId);
-      topicInput.value = data.topic || "";
-      shareBtn.classList.remove("hidden");
-      exportBtn.classList.remove("hidden");
-      chatContainer.innerHTML = "";
-      if (!data.messages.length) renderWelcome();
-      else {
-        data.messages.forEach((m) => appendMessage(m.role, m.content, m.images || []));
-        refreshTurnActions(data.feedback || {});
-      }
+      if (!sessionId) return false;
+      const reqId = ++openSessionSeq;
+      if (openSessionController) openSessionController.abort();
+      openSessionController = new AbortController();
+
+      // Immediately update active state & show loading indicator on single click
+      // without rebuilding the sidebar DOM under the user's cursor.
+      currentSessionId = sessionId;
+      setActiveSessionRow(sessionId);
       sidebar.classList.remove("open");
-      loadSessions();
-      return true;
+      chatContainer.innerHTML =
+        `<div style="padding:28px 12px; color:var(--muted); font-size:0.9rem; display:flex; align-items:center; gap:10px;">` +
+        `<div class="typing"><span></span><span></span><span></span></div>` +
+        `<span>Loading chat...</span></div>`;
+
+      try {
+        const res = await fetch(`/api/sessions/${sessionId}`, {
+          signal: openSessionController.signal,
+        });
+        if (reqId !== openSessionSeq) return false;
+        if (res.status === 401) { showAuthScreen(); return false; }
+        if (res.status === 403 || res.status === 404) {
+          if (localStorage.getItem("surya_last_session_id") === sessionId) {
+            localStorage.removeItem("surya_last_session_id");
+          }
+          currentSessionId = null;
+          setActiveSessionRow(null);
+          renderWelcome();
+          return false;
+        }
+        if (!res.ok) {
+          throw new Error(`HTTP ${res.status}`);
+        }
+        const data = await res.json();
+        if (reqId !== openSessionSeq) return false;
+
+        currentSessionId = data.session_id;
+        localStorage.setItem("surya_last_session_id", currentSessionId);
+        setActiveSessionRow(currentSessionId);
+        topicInput.value = data.topic || "";
+        shareBtn.classList.remove("hidden");
+        exportBtn.classList.remove("hidden");
+        chatContainer.innerHTML = "";
+        if (!data.messages.length) renderWelcome();
+        else {
+          data.messages.forEach((m) => appendMessage(m.role, m.content, m.images || []));
+          refreshTurnActions(data.feedback || {});
+        }
+        return true;
+      } catch (err) {
+        if (err.name === "AbortError") return false;
+        if (reqId === openSessionSeq) {
+          showToast(`Could not open chat: ${err.message || "Error"}`, "error");
+          renderWelcome();
+        }
+        return false;
+      } finally {
+        if (reqId === openSessionSeq) openSessionController = null;
+      }
     }
 
     function startNewChat() {
+      openSessionSeq += 1;
+      if (openSessionController) {
+        openSessionController.abort();
+        openSessionController = null;
+      }
       currentSessionId = null;
       localStorage.removeItem("surya_last_session_id");
+      setActiveSessionRow(null);
       topicInput.value = "";
       pendingImages = [];
       renderAttachmentChips();
       renderWelcome();
       sidebar.classList.remove("open");
-      loadSessions();
       messageInput.focus();
     }
 
@@ -1775,7 +1839,7 @@
             if (String(f.mime_type || "").startsWith("image/")) {
               return (
                 `<figure class="gen-img-wrap" data-file-url="${escapeHtml(f.url)}">` +
-                `<img class="gen-img" src="${escapeHtml(f.url)}" alt="${escapeHtml(f.filename || "Generated image")}" loading="lazy" />` +
+                `<img class="gen-img" src="${escapeHtml(f.url)}" alt="${escapeHtml(f.filename || "Generated image")}" decoding="async" />` +
                 `<button type="button" class="file-download-btn direct-dl-btn" data-dl-url="${escapeHtml(f.download_url || f.url + "?download=1")}" data-dl-name="${escapeHtml(f.filename || "image.png")}">Download ${escapeHtml(f.filename || "Image")}</button>` +
                 `</figure>`
               );
@@ -2288,7 +2352,6 @@
     function showAuthScreen(message = "") {
       currentUser = null;
       currentSessionId = null;
-      localStorage.removeItem("surya_last_session_id");
       appView.classList.add("hidden");
       authView.classList.remove("hidden");
       const preferredTab = localStorage.getItem("surya_has_account") ? "login" : "signup";
@@ -2580,8 +2643,7 @@
       await Promise.all([loadSessions(), loadBillingState()]);
       const lastSid = localStorage.getItem("surya_last_session_id");
       if (lastSid) {
-        const opened = await openSession(lastSid);
-        if (!opened) localStorage.removeItem("surya_last_session_id");
+        await openSession(lastSid);
       }
       messageInput.focus();
     }
@@ -2683,6 +2745,7 @@
 
     document.getElementById("logout-btn").onclick = async () => {
       await fetch("/api/auth/logout", { method: "POST" });
+      localStorage.removeItem("surya_last_session_id");
       showAuthScreen();
       switchAuthTab("login", true);
       showAuthAlert("You have logged out safely.", "success");
