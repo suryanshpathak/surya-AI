@@ -55,6 +55,40 @@ PERSONAS: dict[str, tuple[str, str]] = {
     ),
 }
 
+SURYA_MODES: dict[str, tuple[str, str]] = {
+    "chat": ("Standard", ""),
+    "image": (
+        "Create image",
+        "ACTIVE MODE: Surya Image Studio. Your primary job is to produce the highest-quality image possible. "
+        "Carefully expand the user's request into a rich, detailed visual prompt (subject, composition, lighting, "
+        "colors, camera angle, clean professional finish). If a photo is attached or previously uploaded in this chat "
+        "and the user wants to edit/transform it, call `edit_attached_image`. Otherwise call `generate_image` "
+        "immediately. Include the exact returned `![...](/api/files/...)` tag so the preview and direct Download "
+        "button appear inside the chat.",
+    ),
+    "deep_research": (
+        "Deep research",
+        "ACTIVE MODE: Surya Deep Research. Act like a thorough research analyst. Run 2 to 4 focused `web_search` "
+        "queries covering different angles, and use `fetch_webpage` on the strongest public sources when helpful "
+        "to verify exact facts and dates. Deliver a crisp, well-cited Markdown report with: "
+        "1) Executive Summary, 2) Key Findings (use a comparison table where useful), 3) Detailed Analysis with "
+        "headings, and 4) Sources with clickable `[Title](https://...)` links. Never fabricate URLs.",
+    ),
+    "pdf": (
+        "PDF Builder",
+        "ACTIVE MODE: Surya PDF Builder. If the user has uploaded document(s), read them first with "
+        "`read_my_document` (or `search_my_documents`). Draft clean, well-structured Markdown content with headings, "
+        "bullet points, and tables as appropriate, then call `generate_pdf` so the user gets a downloadable PDF "
+        "card directly inside the chat.",
+    ),
+    "learning": (
+        "Guided learning",
+        "ACTIVE MODE: Surya Guided Learning. Teach step-by-step instead of dumping everything at once: start with "
+        "a clear intuition or analogy, walk through one small concept with an example, and end with one short "
+        "check-for-understanding question.",
+    ),
+}
+
 
 @dataclass(frozen=True)
 class Settings:
@@ -208,9 +242,14 @@ def build_system_prompt(
     documents: list[dict] | None = None,
     model_name: str = "Surya Mini",
     persona: str = "default",
+    mode: str = "chat",
 ) -> str:
-    """Build the system instruction with optional persona, topic focus, memories, and uploaded docs."""
+    """Build the system instruction with optional mode, persona, topic focus, memories, and uploaded docs."""
     parts = [f"{DEFAULT_SYSTEM_PROMPT} You are currently running as {model_name}."]
+
+    _, mode_instruction = SURYA_MODES.get((mode or "chat").strip().lower(), SURYA_MODES["chat"])
+    if mode_instruction:
+        parts.append(mode_instruction)
 
     _, persona_instruction = PERSONAS.get((persona or "default").strip().lower(), PERSONAS["default"])
     if persona_instruction:

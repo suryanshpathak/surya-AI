@@ -264,23 +264,82 @@ def remember_user_fact(fact: str) -> str:
         return f"Could not save memory: {exc}"
 
 
+def _ddgs_search(query: str, max_results: int = 6) -> list[dict]:
+    backends = ("auto", "html", "lite")
+    last_exc: Exception | None = None
+    for backend in backends:
+        try:
+            with DDGS(timeout=12) as ddgs:
+                results = list(ddgs.text(query, max_results=max_results, backend=backend))
+            if results:
+                return results
+        except Exception as exc:
+            last_exc = exc
+            continue
+    if last_exc is not None:
+        raise last_exc
+    return []
+
+
+def _wikipedia_fallback_search(query: str, max_results: int = 5) -> list[dict]:
+    with httpx.Client(timeout=10.0) as client:
+        resp = client.get(
+            "https://en.wikipedia.org/w/api.php",
+            params={
+                "action": "query",
+                "list": "search",
+                "srsearch": query,
+                "srlimit": max_results,
+                "format": "json",
+                "utf8": 1,
+            },
+            headers={"User-Agent": "SuryaAI/1.0 (DeepResearch)"},
+        )
+        resp.raise_for_status()
+        items = (resp.json().get("query") or {}).get("search") or []
+    out: list[dict] = []
+    for it in items:
+        title = it.get("title", "Untitled")
+        snippet = BeautifulSoup(it.get("snippet", ""), "html.parser").get_text(" ", strip=True)
+        slug = title.replace(" ", "_")
+        out.append(
+            {
+                "title": f"{title} (Wikipedia)",
+                "href": f"https://en.wikipedia.org/wiki/{slug}",
+                "body": snippet,
+            }
+        )
+    return out
+
+
 @tool
 def web_search(query: str) -> str:
     """Search the live web for recent information, news, documentation, or facts."""
+    results: list[dict] = []
+    errors: list[str] = []
     try:
-        with DDGS() as ddgs:
-            results = list(ddgs.text(query, max_results=5))
-        if not results:
-            return "No web search results found."
-        lines = []
-        for item in results:
-            title = item.get("title", "Untitled")
-            href = item.get("href", "")
-            body = item.get("body", "")
-            lines.append(f"- {title}\n  URL: {href}\n  {body}")
-        return "\n".join(lines)
+        results = _ddgs_search(query, max_results=6)
     except Exception as exc:
-        return f"Web search error: {exc}"
+        errors.append(f"ddgs: {exc}")
+
+    if not results:
+        try:
+            results = _wikipedia_fallback_search(query, max_results=5)
+        except Exception as exc:
+            errors.append(f"wikipedia: {exc}")
+
+    if not results:
+        if errors:
+            return f"Web search error: {'; '.join(errors)}"
+        return "No web search results found."
+
+    lines = []
+    for item in results:
+        title = item.get("title", "Untitled")
+        href = item.get("href", "")
+        body = item.get("body", "")
+        lines.append(f"- {title}\n  URL: {href}\n  {body}")
+    return "\n".join(lines)
 
 
 @tool

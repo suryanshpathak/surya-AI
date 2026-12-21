@@ -366,6 +366,7 @@ class ProjectAgent:
         images: list[dict[str, str]] | None = None,
         model_id: str = DEFAULT_MODEL_ID,
         persona: str = "default",
+        mode: str = "chat",
     ) -> dict[str, Any]:
         spec = get_model_spec(model_id)
         memories = [m["fact"] for m in self.memories.list_memories(user_id)] if user_id else []
@@ -376,6 +377,7 @@ class ProjectAgent:
             documents=documents,
             model_name=spec.display_name,
             persona=persona,
+            mode=mode,
         )
         return {
             "messages": [_build_human_message(message, images)],
@@ -393,6 +395,7 @@ class ProjectAgent:
         images: list[dict[str, str]] | None = None,
         model_id: str = DEFAULT_MODEL_ID,
         persona: str = "default",
+        mode: str = "chat",
     ) -> str:
         """Send a user message in a persisted session and return the assistant reply."""
         clean_topic = topic.strip()
@@ -403,6 +406,7 @@ class ProjectAgent:
             images,
             model_id=model_id,
             persona=persona,
+            mode=mode,
         )
 
         run_id = uuid4().hex
@@ -439,6 +443,7 @@ class ProjectAgent:
         images: list[dict[str, str]] | None = None,
         model_id: str = DEFAULT_MODEL_ID,
         persona: str = "default",
+        mode: str = "chat",
     ) -> Iterator[dict[str, Any]]:
         """Stream tool status updates and token deltas from the LangGraph agent."""
         clean_topic = topic.strip()
@@ -449,6 +454,7 @@ class ProjectAgent:
             images,
             model_id=model_id,
             persona=persona,
+            mode=mode,
         )
 
         accumulated: list[str] = []

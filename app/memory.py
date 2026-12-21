@@ -345,6 +345,13 @@ class ShareStore:
             (share_id,),
         )
 
+    def list_shares(self, user_id: str) -> list[dict]:
+        return self.db.fetchall(
+            "SELECT share_id, session_id, user_id, title, topic, created_at "
+            "FROM shared_chats WHERE user_id = ? ORDER BY created_at DESC",
+            (user_id,),
+        )
+
     def delete_share(self, session_id: str, user_id: str) -> bool:
         rc = self.db.execute(
             "DELETE FROM shared_chats WHERE session_id = ? AND user_id = ?",

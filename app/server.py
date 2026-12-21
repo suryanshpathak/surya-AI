@@ -29,7 +29,7 @@ from app.auth import (
     verify_access_token,
 )
 from app.billing import BillingStore, RazorpayNotConfiguredError, UpgradeRequiredError
-from app.config import AI_NAME, PERSONAS, Settings, load_settings
+from app.config import AI_NAME, PERSONAS, SURYA_MODES, Settings, load_settings
 from app.email_service import send_password_reset_email, send_verification_email
 from app.memory import create_sqlite_backup, export_json_backup
 from app.models import DEFAULT_MODEL_ID, SURYA_MODELS, plan_allows_model
@@ -71,6 +71,7 @@ class ChatRequest(BaseModel):
     topic: str | None = Field(default=None, description="Optional topic to lock replies onto.")
     model_id: str = Field(default=DEFAULT_MODEL_ID, description="Selected Surya AI model ID.")
     persona: str = Field(default="default", description="Optional response persona.")
+    mode: str = Field(default="chat", description="Optional specialized mode (chat, image, deep_research, pdf, learning).")
     images: list[ImageInput] | None = Field(default=None, description="Optional base64 images.")
     rewind_last: bool = Field(default=False, description="Rewind last turn before sending.")
 
@@ -286,7 +287,7 @@ def create_app(
     def _prepare_chat_turn(
         payload: ChatRequest,
         user: dict[str, str],
-    ) -> tuple[str, str, str, str, list[dict[str, str]] | None]:
+    ) -> tuple[str, str, str, str, str, list[dict[str, str]] | None]:
         agent: ProjectAgent = app.state.agent
         billing: BillingStore = app.state.billing
 
@@ -324,7 +325,8 @@ def create_app(
             else (existing_any["topic"] if existing_any else "")
         )
         persona = payload.persona if payload.persona in PERSONAS else "default"
-        return session_id, topic, spec.model_id, persona, images
+        mode = payload.mode if payload.mode in SURYA_MODES else "chat"
+        return session_id, topic, spec.model_id, persona, mode, images
 
     @app.get("/", include_in_schema=False)
     def serve_ui() -> FileResponse:
@@ -817,6 +819,82 @@ def create_app(
             raise HTTPException(status_code=400, detail=str(exc)) from exc
         return {"status": "saved", "message_index": payload.message_index, "rating": payload.rating}
 
+    @app.get("/api/shares")
+    def list_my_shares(current_user: dict[str, str] = Depends(get_current_user)) -> dict:
+        agent: ProjectAgent = app.state.agent
+        rows = agent.shares.list_shares(current_user["user_id"])
+        return {
+            "shares": [
+                {**r, "share_url": f"/share/{r['share_id']}"}
+                for r in rows
+            ]
+        }
+
+    @app.get("/api/apps/status")
+    def get_apps_status(current_user: dict[str, str] = Depends(get_current_user)) -> dict:
+        s = app.state.settings
+        agent: ProjectAgent = app.state.agent
+        uid = current_user["user_id"]
+        has_cf = bool(s.cf_account_id and s.cf_api_token)
+        has_google = bool(s.google_api_key)
+        return {
+            "apps": [
+                {
+                    "id": "chat",
+                    "name": "Surya AI Chat Engine",
+                    "description": f"Primary model: {s.gemini_model} with automatic fallback.",
+                    "active": has_google,
+                    "status": "Active" if has_google else "API key missing",
+                },
+                {
+                    "id": "docs",
+                    "name": "Knowledge Docs (RAG)",
+                    "description": "Scan & search uploaded PDF, DOCX, XLSX, TXT, MD, CSV, JSON, PY files.",
+                    "active": True,
+                    "status": f"{len(agent.documents.list_documents(uid))} doc(s)",
+                },
+                {
+                    "id": "pdf",
+                    "name": "PDF Generator",
+                    "description": "Generate styled updated PDFs with tables, headings, and embedded images.",
+                    "active": True,
+                    "status": "Active",
+                },
+                {
+                    "id": "image_gen",
+                    "name": "Image Generation & Photo Edit",
+                    "description": (
+                        f"Cloudflare Workers AI ({s.cf_image_model} / {s.cf_image_edit_model})"
+                        if has_cf
+                        else "Google Gemini Image (requires billed GOOGLE_API_KEY)"
+                    ),
+                    "active": has_cf or has_google,
+                    "status": "Free tier active" if has_cf else ("Configured" if has_google else "Not configured"),
+                },
+                {
+                    "id": "web",
+                    "name": "Web Search & Reader",
+                    "description": "Live DuckDuckGo search and safe public webpage extraction.",
+                    "active": True,
+                    "status": "Active",
+                },
+                {
+                    "id": "python",
+                    "name": "Python & Calculator",
+                    "description": "Run isolated Python snippets and safe arithmetic.",
+                    "active": True,
+                    "status": "Active",
+                },
+                {
+                    "id": "memory",
+                    "name": "Saved Info & Notes",
+                    "description": "Remember preferences across chats and manage private notes.",
+                    "active": True,
+                    "status": f"{len(agent.memories.list_memories(uid))} saved",
+                },
+            ]
+        }
+
     @app.post("/api/sessions/{session_id}/share")
     def share_session(
         session_id: str,
@@ -970,7 +1048,7 @@ def create_app(
         current_user: dict[str, str] = Depends(get_current_user),
     ) -> ChatResponse:
         agent: ProjectAgent = app.state.agent
-        session_id, topic, model_id, persona, images = _prepare_chat_turn(payload, current_user)
+        session_id, topic, model_id, persona, mode, images = _prepare_chat_turn(payload, current_user)
         reply = agent.chat(
             session_id=session_id,
             message=payload.message.strip(),
@@ -979,6 +1057,7 @@ def create_app(
             images=images,
             model_id=model_id,
             persona=persona,
+            mode=mode,
         )
         return ChatResponse(session_id=session_id, topic=topic, model_id=model_id, reply=reply)
 
@@ -988,7 +1067,7 @@ def create_app(
         current_user: dict[str, str] = Depends(get_current_user),
     ) -> StreamingResponse:
         agent: ProjectAgent = app.state.agent
-        session_id, topic, model_id, persona, images = _prepare_chat_turn(payload, current_user)
+        session_id, topic, model_id, persona, mode, images = _prepare_chat_turn(payload, current_user)
 
         def event_stream():
             events_q: queue.Queue[tuple[str, dict | str | None]] = queue.Queue()
@@ -1004,6 +1083,7 @@ def create_app(
                         images=images,
                         model_id=model_id,
                         persona=persona,
+                        mode=mode,
                     ):
                         events_q.put(("event", event))
                 except Exception as exc:

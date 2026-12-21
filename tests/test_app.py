@@ -1328,3 +1328,95 @@ def test_edit_attached_image_tool_and_history_extraction(tmp_path: Path, monkeyp
     assert f"/api/files/{file_evts[0]['file']['file_id']}" in hist[1]["content"]
 
     agent.close()
+
+
+def test_settings_shares_list_and_apps_status(tmp_path: Path) -> None:
+    settings = make_test_settings(tmp_path)
+    agent = ProjectAgent(settings=settings, llm=FakeChatModel())
+    users = UserStore(settings.db_path)
+    app = create_app(custom_agent=agent, custom_settings=settings, custom_user_store=users)
+
+    with TestClient(app) as client:
+        assert client.post(
+            "/api/auth/signup",
+            json={"name": "Owner", "email": "owner_s@example.com", "password": "Password123"},
+        ).status_code == 201
+        assert client.post(
+            "/api/auth/login",
+            json={"email": "owner_s@example.com", "password": "Password123"},
+        ).status_code == 200
+
+        chat = client.post("/api/chat", json={"message": "Hello Surya"}).json()
+        sid = chat["session_id"]
+        share = client.post(f"/api/sessions/{sid}/share").json()
+
+        shares_resp = client.get("/api/shares")
+        assert shares_resp.status_code == 200
+        shares = shares_resp.json()["shares"]
+        assert len(shares) == 1
+        assert shares[0]["share_id"] == share["share_id"]
+        assert shares[0]["share_url"] == share["share_url"]
+
+        apps_resp = client.get("/api/apps/status")
+        assert apps_resp.status_code == 200
+        ids = {a["id"] for a in apps_resp.json()["apps"]}
+        assert {"chat", "docs", "pdf", "image_gen", "web", "python", "memory"}.issubset(ids)
+
+        # User B must not see User A's public links
+        with TestClient(app) as other:
+            assert other.post(
+                "/api/auth/signup",
+                json={"name": "Other", "email": "other_s@example.com", "password": "Password123"},
+            ).status_code == 201
+            assert other.post(
+                "/api/auth/login",
+                json={"email": "other_s@example.com", "password": "Password123"},
+            ).status_code == 200
+            assert other.get("/api/shares").json()["shares"] == []
+
+        assert client.delete(f"/api/sessions/{sid}/share").status_code == 200
+        assert client.get("/api/shares").json()["shares"] == []
+
+    users.close()
+    agent.close()
+
+
+def test_specialized_surya_modes_in_chat_endpoint(tmp_path: Path) -> None:
+    settings = make_test_settings(tmp_path)
+    agent = ProjectAgent(settings=settings, llm=FakeChatModel())
+    users = UserStore(settings.db_path)
+    app = create_app(custom_agent=agent, custom_settings=settings, custom_user_store=users)
+
+    with TestClient(app) as client:
+        assert client.post(
+            "/api/auth/signup",
+            json={"name": "Mode User", "email": "modes@example.com", "password": "Password123"},
+        ).status_code == 201
+        assert client.post(
+            "/api/auth/login",
+            json={"email": "modes@example.com", "password": "Password123"},
+        ).status_code == 200
+
+        r_img = client.post("/api/chat", json={"message": "A mountain sunrise", "mode": "image"})
+        assert r_img.status_code == 200
+        assert "Surya Image Studio" in r_img.json()["reply"]
+
+        r_dr = client.post("/api/chat", json={"message": "Research quantum computing 2026", "mode": "deep_research"})
+        assert r_dr.status_code == 200
+        assert "Surya Deep Research" in r_dr.json()["reply"]
+
+        r_pdf = client.post("/api/chat", json={"message": "Build a resume PDF", "mode": "pdf"})
+        assert r_pdf.status_code == 200
+        assert "Surya PDF Builder" in r_pdf.json()["reply"]
+
+        r_lrn = client.post("/api/chat", json={"message": "Teach me recursion", "mode": "learning"})
+        assert r_lrn.status_code == 200
+        assert "Surya Guided Learning" in r_lrn.json()["reply"]
+
+        # Unknown mode falls back cleanly to standard chat
+        r_unk = client.post("/api/chat", json={"message": "Hi", "mode": "unknown_mode"})
+        assert r_unk.status_code == 200
+        assert "ACTIVE MODE:" not in r_unk.json()["reply"]
+
+    users.close()
+    agent.close()
