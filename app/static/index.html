@@ -4306,6 +4306,8 @@
         if (listening) { stopVoiceListening(); return; }
         startVoiceListening();
       };
+      let handsFreeSubmitting = false;
+
       rec.onresult = (e) => {
         let interim = "";
         let finalText = "";
@@ -4318,29 +4320,54 @@
         const heard = (finalText || interim).trim();
         if (heard.length < 2) return;
 
-        // User spoke while assistant was speaking -> immediately stop assistant and listen
+        // User spoke while assistant was speaking -> immediately stop assistant and listen first
         if (bargeInMode || ("speechSynthesis" in window && window.speechSynthesis.speaking)) {
           bargeInMode = false;
           clearBargeTimer();
           stopSpeaking();
-          showToast("Stopped — listening to you...", "success");
+          showToast("Listening to you...", "success");
         }
 
         if (!finalText) return;
-        messageInput.value = (messageInput.value ? messageInput.value + " " : "") + finalText;
         if (autoSpeak) {
+          // If an earlier reply was still streaming, cancel it so we answer the user's new voice first
+          if (activeAbortController) {
+            if (typeof activeAbortController._markUserStop === "function") activeAbortController._markUserStop();
+            try { activeAbortController.abort(); } catch {}
+          }
+          handsFreeSubmitting = true;
           stopVoiceListening();
-          sendMessage();
+          messageInput.value = (messageInput.value ? messageInput.value + " " : "") + finalText;
+          Promise.resolve(sendMessage()).finally(() => {
+            handsFreeSubmitting = false;
+            // If no speech started (e.g. short/empty/error reply), keep hands-free loop alive
+            setTimeout(() => {
+              if (
+                autoSpeak &&
+                !activeAbortController &&
+                !listening &&
+                !("speechSynthesis" in window && window.speechSynthesis.speaking)
+              ) {
+                startVoiceListening();
+              }
+            }, 350);
+          });
+        } else {
+          messageInput.value = (messageInput.value ? messageInput.value + " " : "") + finalText;
         }
       };
       rec.onerror = (e) => {
         listening = false;
         micBtn.classList.remove("recording");
         const code = e.error || "";
-        // Stay silent on normal no-speech timeouts while waiting for a barge-in
+        // In hands-free mode, stay silent on normal pauses/timeouts so listening keeps running
+        if (autoSpeak && (code === "no-speech" || code === "aborted")) return;
         if (bargeInMode && (code === "no-speech" || code === "aborted")) return;
         if (code === "not-allowed" || code === "service-not-allowed") {
           bargeInMode = false;
+          autoSpeak = false;
+          localStorage.setItem("surya_auto_speak", "0");
+          updateAutoSpeakLabel();
           showToast("Microphone permission is blocked in your browser settings.", "error");
         } else if (code === "no-speech") {
           showToast("No speech detected — tap Mic and try speaking again.", "error");
@@ -4351,20 +4378,34 @@
       rec.onend = () => {
         listening = false;
         micBtn.classList.remove("recording");
-        // Keep barge-in listening alive across long spoken replies
+        if (!autoSpeak || handsFreeSubmitting) return;
+        clearBargeTimer();
+        // While AI is speaking, keep VAD barge-in monitor alive
         if (
-          autoSpeak &&
-          bargeInMode &&
           !activeAbortController &&
           "speechSynthesis" in window &&
           window.speechSynthesis.speaking
         ) {
-          clearBargeTimer();
           bargeRestartTimer = setTimeout(() => {
-            if (autoSpeak && bargeInMode && "speechSynthesis" in window && window.speechSynthesis.speaking) {
+            if (autoSpeak && "speechSynthesis" in window && window.speechSynthesis.speaking) {
               startBargeInListening();
             }
           }, 250);
+          return;
+        }
+        // Always auto-resume listening after pauses/silence until user disables hands-free
+        if (!activeAbortController) {
+          bargeRestartTimer = setTimeout(() => {
+            if (
+              autoSpeak &&
+              !handsFreeSubmitting &&
+              !activeAbortController &&
+              !listening &&
+              !("speechSynthesis" in window && window.speechSynthesis.speaking)
+            ) {
+              startVoiceListening();
+            }
+          }, 280);
         }
       };
     }

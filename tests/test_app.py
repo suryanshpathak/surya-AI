@@ -580,17 +580,21 @@ def test_email_verification_and_google_oauth(tmp_path: Path, monkeypatch) -> Non
         assert su.json()["requires_verification"] is True
         assert len(codes) == 1
 
-        # Blocked before verifying email
+        # NOT registered in users until email is verified
+        assert users.list_users() == []
+
+        # Blocked before verifying email (account does not exist yet)
         assert client.post(
             "/api/auth/login",
             json={"email": "verify@example.com", "password": "Password123"},
-        ).status_code == 403
+        ).status_code == 401
 
-        # Verify code then login succeeds
+        # Verify code registers the account in users, then login succeeds
         assert client.post(
             "/api/auth/verify-email",
             json={"email": "verify@example.com", "code": codes[0]},
         ).status_code == 200
+        assert [u["email"] for u in users.list_users()] == ["verify@example.com"]
         assert client.post(
             "/api/auth/login",
             json={"email": "verify@example.com", "password": "Password123"},

@@ -533,6 +533,30 @@ def create_app(
         client_host = request.client.host if request.client else "unknown"
         _enforce_rate_limit(signup_limiter, f"signup:{client_host}")
         users: UserStore = app.state.users
+        if app.state.settings.require_email_verification:
+            try:
+                clean_email, code = users.stage_pending_signup(
+                    name=payload.name,
+                    email=payload.email,
+                    password=payload.password,
+                )
+            except DuplicateEmailError as exc:
+                raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc)) from exc
+            except ValueError as exc:
+                raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
+
+            email_sent = send_verification_email(app.state.settings, clean_email, code)
+            return {
+                "message": (
+                    "Verification code sent! Enter the 6-digit code from your Gmail to complete registration."
+                    if email_sent
+                    else "Could not send verification email yet. Your account is NOT registered yet — check SMTP settings and click Resend."
+                ),
+                "requires_verification": True,
+                "email_sent": email_sent,
+                "pending_email": clean_email,
+            }
+
         try:
             user = users.create_user(name=payload.name, email=payload.email, password=payload.password)
         except DuplicateEmailError as exc:
@@ -540,15 +564,6 @@ def create_app(
         except ValueError as exc:
             raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
 
-        if app.state.settings.require_email_verification:
-            code = users.create_email_verification(user["email"])
-            if code:
-                send_verification_email(app.state.settings, user["email"], code)
-            return {
-                "message": "Account created! Check your email for the 6-digit verification code before logging in.",
-                "requires_verification": True,
-                "user": user,
-            }
         return {
             "message": "Account created successfully. Please log in to continue.",
             "requires_verification": False,

@@ -21,43 +21,64 @@ def _send_email(settings: Settings, to_email: str, subject: str, body: str) -> b
     msg["To"] = to_email
     msg.set_content(body)
 
-    with smtplib.SMTP(settings.smtp_host, settings.smtp_port, timeout=15) as server:
-        server.starttls()
-        if settings.smtp_user and settings.smtp_pass:
-            server.login(settings.smtp_user, settings.smtp_pass)
-        server.send_message(msg)
+    pw = (
+        settings.smtp_pass.replace(" ", "")
+        if "gmail" in settings.smtp_host.lower()
+        else settings.smtp_pass
+    )
+    if settings.smtp_port == 465:
+        with smtplib.SMTP_SSL(settings.smtp_host, settings.smtp_port, timeout=15) as server:
+            if settings.smtp_user and pw:
+                server.login(settings.smtp_user, pw)
+            server.send_message(msg)
+    else:
+        with smtplib.SMTP(settings.smtp_host, settings.smtp_port, timeout=15) as server:
+            server.ehlo()
+            server.starttls()
+            server.ehlo()
+            if settings.smtp_user and pw:
+                server.login(settings.smtp_user, pw)
+            server.send_message(msg)
     return True
 
 
 def send_password_reset_email(settings: Settings, to_email: str, reset_token: str) -> bool:
-    """Send a password reset token via SMTP when configured."""
-    return _send_email(
-        settings=settings,
-        to_email=to_email,
-        subject="Surya AI — Password Reset Code",
-        body=(
-            "Hello,\n\n"
-            "You requested a password reset for your Surya AI account.\n\n"
-            f"Reset Token: {reset_token}\n\n"
-            "This token expires in 15 minutes. If you did not request this, please ignore this email.\n\n"
-            "— Surya AI Security"
-        ),
-    )
+    """Send a password reset token via SMTP when configured (never crashes caller)."""
+    try:
+        return _send_email(
+            settings=settings,
+            to_email=to_email,
+            subject="Surya AI — Password Reset Code",
+            body=(
+                "Hello,\n\n"
+                "You requested a password reset for your Surya AI account.\n\n"
+                f"Reset Token: {reset_token}\n\n"
+                "This token expires in 15 minutes. If you did not request this, please ignore this email.\n\n"
+                "— Surya AI Security"
+            ),
+        )
+    except Exception as exc:
+        logger.error("Failed to send password reset email to %s: %s", to_email, exc)
+        return False
 
 
 def send_verification_email(settings: Settings, to_email: str, code: str) -> bool:
-    """Send an account email verification code via SMTP when configured."""
-    return _send_email(
-        settings=settings,
-        to_email=to_email,
-        subject="Surya AI — Verify Your Email",
-        body=(
-            "Welcome to Surya AI!\n\n"
-            f"Your email verification code is: {code}\n\n"
-            "This code expires in 15 minutes.\n\n"
-            "— Surya AI Security"
-        ),
-    )
+    """Send an account email verification code via SMTP when configured (never crashes caller)."""
+    try:
+        return _send_email(
+            settings=settings,
+            to_email=to_email,
+            subject="Surya AI — Verify Your Email",
+            body=(
+                "Welcome to Surya AI!\n\n"
+                f"Your email verification code is: {code}\n\n"
+                "This code expires in 15 minutes.\n\n"
+                "— Surya AI Security"
+            ),
+        )
+    except Exception as exc:
+        logger.error("Failed to send verification email to %s: %s", to_email, exc)
+        return False
 
 
 def send_payment_receipt_email(

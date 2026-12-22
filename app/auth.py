@@ -202,6 +202,19 @@ class UserStore:
             """,
             commit=True,
         )
+        self.db.execute(
+            """
+            CREATE TABLE IF NOT EXISTS pending_signups (
+                email TEXT PRIMARY KEY,
+                name TEXT NOT NULL,
+                password_hash TEXT NOT NULL,
+                code_hash TEXT NOT NULL,
+                expires_at INTEGER NOT NULL,
+                created_at TEXT NOT NULL
+            )
+            """,
+            commit=True,
+        )
         if self.admin_email:
             self.db.execute(
                 "UPDATE users SET role = 'admin' WHERE email = ?",
@@ -243,18 +256,66 @@ class UserStore:
             "created_at": now,
         }
 
+    def stage_pending_signup(
+        self,
+        name: str,
+        email: str,
+        password: str,
+        ttl_seconds: int = 900,
+    ) -> tuple[str, str]:
+        """Stage a signup in `pending_signups` without registering in `users` until verified."""
+        clean_name = name.strip()
+        if len(clean_name) < 2:
+            raise ValueError("Name must be at least 2 characters long.")
+        clean_email = validate_email(email)
+        validate_password_strength(password)
+
+        if self.db.fetchone("SELECT 1 AS ok FROM users WHERE email = ?", (clean_email,)):
+            raise DuplicateEmailError("An account with this email already exists.")
+
+        code = f"{secrets.randbelow(900000) + 100000}"
+        code_hash = hashlib.sha256(code.encode("utf-8")).hexdigest()
+        pw_hash = hash_password(password)
+        now = datetime.now(timezone.utc).isoformat()
+        expires_at = int(time.time()) + ttl_seconds
+        self.db.execute(
+            """
+            INSERT INTO pending_signups (email, name, password_hash, code_hash, expires_at, created_at)
+            VALUES (?, ?, ?, ?, ?, ?)
+            ON CONFLICT(email) DO UPDATE SET
+                name = excluded.name,
+                password_hash = excluded.password_hash,
+                code_hash = excluded.code_hash,
+                expires_at = excluded.expires_at,
+                created_at = excluded.created_at
+            """,
+            (clean_email, clean_name[:60], pw_hash, code_hash, expires_at, now),
+            commit=True,
+        )
+        return clean_email, code
+
     def create_email_verification(self, email: str, ttl_seconds: int = 900) -> str | None:
-        """Create a 6-digit verification code for `email`."""
+        """Create a 6-digit verification code for a pending signup or unverified user."""
         try:
             clean_email = validate_email(email)
         except ValueError:
-            return None
-        if not self.db.fetchone("SELECT user_id FROM users WHERE email = ?", (clean_email,)):
             return None
 
         code = f"{secrets.randbelow(900000) + 100000}"
         code_hash = hashlib.sha256(code.encode("utf-8")).hexdigest()
         expires_at = int(time.time()) + ttl_seconds
+
+        if self.db.fetchone("SELECT email FROM pending_signups WHERE email = ?", (clean_email,)):
+            self.db.execute(
+                "UPDATE pending_signups SET code_hash = ?, expires_at = ? WHERE email = ?",
+                (code_hash, expires_at, clean_email),
+                commit=True,
+            )
+            return code
+
+        if not self.db.fetchone("SELECT user_id FROM users WHERE email = ?", (clean_email,)):
+            return None
+
         self.db.execute(
             """
             INSERT INTO email_verifications (email, code_hash, expires_at)
@@ -267,17 +328,47 @@ class UserStore:
         return code
 
     def verify_email_code(self, email: str, code: str) -> bool:
-        """Verify 6-digit email verification code and mark account verified."""
+        """Verify 6-digit code; promotes pending_signups into `users` only upon verification."""
         try:
             clean_email = validate_email(email)
         except ValueError:
             return False
         code_hash = hashlib.sha256(code.strip().encode("utf-8")).hexdigest()
+        now_ts = int(time.time())
+
+        pending = self.db.fetchone(
+            "SELECT email, name, password_hash, code_hash, expires_at, created_at "
+            "FROM pending_signups WHERE email = ?",
+            (clean_email,),
+        )
+        if pending:
+            if int(pending["expires_at"]) <= now_ts:
+                self.db.execute("DELETE FROM pending_signups WHERE email = ?", (clean_email,), commit=True)
+                return False
+            if not hmac.compare_digest(pending["code_hash"], code_hash):
+                return False
+            if self.db.fetchone("SELECT 1 AS ok FROM users WHERE email = ?", (clean_email,)):
+                self.db.execute("DELETE FROM pending_signups WHERE email = ?", (clean_email,), commit=True)
+                return True
+            user_id = uuid4().hex[:16]
+            now_iso = datetime.now(timezone.utc).isoformat()
+            role = "admin" if (self.admin_email and clean_email == self.admin_email) else "user"
+            self.db.execute(
+                """
+                INSERT INTO users (user_id, name, email, password_hash, role, email_verified, created_at)
+                VALUES (?, ?, ?, ?, ?, 1, ?)
+                """,
+                (user_id, pending["name"], clean_email, pending["password_hash"], role, now_iso),
+                commit=True,
+            )
+            self.db.execute("DELETE FROM pending_signups WHERE email = ?", (clean_email,), commit=True)
+            return True
+
         row = self.db.fetchone(
             "SELECT code_hash, expires_at FROM email_verifications WHERE email = ?",
             (clean_email,),
         )
-        if not row or int(row["expires_at"]) <= int(time.time()):
+        if not row or int(row["expires_at"]) <= now_ts:
             return False
         if not hmac.compare_digest(row["code_hash"], code_hash):
             return False
