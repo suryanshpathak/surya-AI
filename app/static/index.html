@@ -2487,6 +2487,7 @@
     let startBargeInListening = null;
     let stopBargeInListening = null;
     let stopVoiceListening = null;
+    let unlockVoiceAudio = null;
     let activeUtterToken = 0;
 
     document.getElementById("auto-speak-toggle").onclick = () => {
@@ -2495,6 +2496,7 @@
       updateAutoSpeakLabel();
       closeSettingsPopover();
       if (autoSpeak) {
+        if (typeof unlockVoiceAudio === "function") unlockVoiceAudio();
         showToast("Hands-free voice ON — speak anytime, even to interrupt!", "success");
         if (typeof startVoiceListening === "function") startVoiceListening();
       } else {
@@ -4197,35 +4199,64 @@
         });
       };
 
-      // Web Audio API echo-cancelled VAD barge-in monitor (works reliably in Chrome/Edge during TTS)
+      // Web Audio API echo-cancelled VAD barge-in monitor (uses a shared unlocked AudioContext for HTTPS/mobile)
       let vadStream = null;
-      let vadCtx = null;
-      let vadRaf = null;
+      let vadSource = null;
+      let vadTimer = null;
       let vadActive = false;
+      let sharedAudioCtx = null;
+
+      unlockVoiceAudio = () => {
+        try {
+          const AudioCtx = window.AudioContext || window.webkitAudioContext;
+          if (!AudioCtx) return null;
+          if (!sharedAudioCtx || sharedAudioCtx.state === "closed") {
+            sharedAudioCtx = new AudioCtx();
+          }
+          if (sharedAudioCtx.state === "suspended") {
+            sharedAudioCtx.resume().catch(() => {});
+          }
+          return sharedAudioCtx;
+        } catch {
+          return null;
+        }
+      };
 
       stopBargeInListening = () => {
         vadActive = false;
         clearBargeTimer();
         bargeInMode = false;
-        if (vadRaf) { cancelAnimationFrame(vadRaf); vadRaf = null; }
+        if (vadTimer) { clearInterval(vadTimer); vadTimer = null; }
+        if (vadSource) {
+          try { vadSource.disconnect(); } catch {}
+          vadSource = null;
+        }
         if (vadStream) {
           vadStream.getTracks().forEach((t) => { try { t.stop(); } catch {} });
           vadStream = null;
-        }
-        if (vadCtx) {
-          try { vadCtx.close(); } catch {}
-          vadCtx = null;
         }
       };
 
       // Starts mic energy detection while assistant is speaking so the user can interrupt mid-sentence
       startBargeInListening = async () => {
         clearBargeTimer();
-        if (!autoSpeak || activeAbortController || vadActive || listening) return;
+        if (!autoSpeak || activeAbortController || vadActive) return;
+        if (listening) {
+          // Wait briefly for SpeechRecognition to finish releasing the mic before opening VAD
+          bargeRestartTimer = setTimeout(() => {
+            if (autoSpeak && !activeAbortController && !vadActive && "speechSynthesis" in window && window.speechSynthesis.speaking) {
+              startBargeInListening();
+            }
+          }, 180);
+          return;
+        }
         if (!hasPermission("mic") || !navigator.mediaDevices?.getUserMedia) return;
+        const ctx = unlockVoiceAudio();
+        if (!ctx) return;
         vadActive = true;
         bargeInMode = true;
         try {
+          if (ctx.state === "suspended") await ctx.resume();
           vadStream = await navigator.mediaDevices.getUserMedia({
             audio: {
               echoCancellation: true,
@@ -4234,20 +4265,18 @@
             },
           });
           if (!vadActive || !autoSpeak) { stopBargeInListening(); return; }
-          const AudioCtx = window.AudioContext || window.webkitAudioContext;
-          vadCtx = new AudioCtx();
-          const source = vadCtx.createMediaStreamSource(vadStream);
-          const analyser = vadCtx.createAnalyser();
+          vadSource = ctx.createMediaStreamSource(vadStream);
+          const analyser = ctx.createAnalyser();
           analyser.fftSize = 512;
-          source.connect(analyser);
+          vadSource.connect(analyser);
           const samples = new Uint8Array(analyser.frequencyBinCount);
 
           const startedAt = performance.now();
-          let noiseFloor = 0.015;
+          let noiseFloor = 0.012;
           let hitFrames = 0;
 
-          const tick = () => {
-            if (!vadActive || !autoSpeak) return;
+          vadTimer = setInterval(() => {
+            if (!vadActive || !autoSpeak) { stopBargeInListening(); return; }
             if (!("speechSynthesis" in window) || !window.speechSynthesis.speaking) {
               stopBargeInListening();
               return;
@@ -4261,18 +4290,18 @@
             const rms = Math.sqrt(sumSq / samples.length);
             const elapsed = performance.now() - startedAt;
 
-            // Brief 450ms warmup to learn room/speaker baseline so AI's own voice doesn't self-interrupt
-            if (elapsed < 450) {
+            // Brief 400ms warmup to learn room/speaker baseline so AI's own voice doesn't self-interrupt
+            if (elapsed < 400) {
               noiseFloor = Math.max(noiseFloor * 0.85 + rms * 0.15, rms * 0.7);
             } else {
-              const threshold = Math.max(0.055, noiseFloor * 2.6);
+              const threshold = Math.max(0.032, noiseFloor * 2.1);
               if (rms > threshold) {
                 hitFrames += 1;
               } else {
                 hitFrames = Math.max(0, hitFrames - 1);
                 noiseFloor = noiseFloor * 0.98 + rms * 0.02;
               }
-              if (hitFrames >= 4) {
+              if (hitFrames >= 3) {
                 // Real user voice detected mid-speech -> stop assistant immediately and listen first!
                 stopBargeInListening();
                 stopSpeaking();
@@ -4281,13 +4310,10 @@
                   if (autoSpeak && !activeAbortController && !listening) {
                     startVoiceListening();
                   }
-                }, 80);
-                return;
+                }, 120);
               }
             }
-            vadRaf = requestAnimationFrame(tick);
-          };
-          vadRaf = requestAnimationFrame(tick);
+          }, 50);
         } catch {
           stopBargeInListening();
         }
@@ -4303,6 +4329,7 @@
       };
 
       micBtn.onclick = () => {
+        if (typeof unlockVoiceAudio === "function") unlockVoiceAudio();
         if (listening) { stopVoiceListening(); return; }
         startVoiceListening();
       };
