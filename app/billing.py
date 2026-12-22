@@ -340,6 +340,13 @@ class BillingStore:
             (user_id,),
         )
 
+    def get_order_by_id(self, order_id: str) -> dict | None:
+        return self.db.fetchone(
+            "SELECT order_id, user_id, plan_id, amount_paise, currency, mode, status, payment_id, created_at, paid_at "
+            "FROM payment_orders WHERE order_id = ?",
+            (order_id,),
+        )
+
     def admin_summary(self) -> dict:
         """Return aggregate billing metrics and recent Razorpay orders for admins."""
         paid_row = self.db.fetchone(

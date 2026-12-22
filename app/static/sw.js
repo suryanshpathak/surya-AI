@@ -1,5 +1,11 @@
-const CACHE_NAME = "surya-ai-shell-v1";
-const SHELL_URLS = ["/", "/manifest.json"];
+const CACHE_NAME = "surya-ai-shell-v2";
+const SHELL_URLS = [
+  "/",
+  "/manifest.json",
+  "/icon-192.png",
+  "/icon-512.png",
+  "/apple-touch-icon.png"
+];
 
 self.addEventListener("install", (event) => {
   event.waitUntil(
@@ -22,7 +28,28 @@ self.addEventListener("fetch", (event) => {
   if (event.request.method !== "GET" || url.pathname.startsWith("/api/")) {
     return;
   }
+
+  // Network-first with cached shell fallback for navigation requests (offline support)
+  if (event.request.mode === "navigate") {
+    event.respondWith(
+      fetch(event.request)
+        .then((res) => {
+          const copy = res.clone();
+          caches.open(CACHE_NAME).then((cache) => cache.put("/", copy)).catch(() => {});
+          return res;
+        })
+        .catch(() => caches.match("/") || new Response("Surya AI is offline. Please reconnect.", {
+          status: 503,
+          headers: { "Content-Type": "text/plain" }
+        }))
+    );
+    return;
+  }
+
   event.respondWith(
-    fetch(event.request).catch(() => caches.match(event.request))
+    fetch(event.request).catch(async () => {
+      const hit = await caches.match(event.request);
+      return hit || new Response("", { status: 504 });
+    })
   );
 });

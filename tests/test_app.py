@@ -1906,3 +1906,78 @@ def test_csrf_protection_and_totp_2fa(tmp_path: Path) -> None:
 
     users.close()
     agent.close()
+
+
+def test_detailed_pdf_invoice_generation_and_isolation(tmp_path: Path) -> None:
+    from pypdf import PdfReader
+
+    settings = make_test_settings(tmp_path)
+    agent = ProjectAgent(settings=settings, llm=FakeChatModel())
+    users = UserStore(settings.db_path)
+    billing = BillingStore(settings)
+    app = create_app(
+        custom_agent=agent,
+        custom_settings=settings,
+        custom_user_store=users,
+        custom_billing_store=billing,
+    )
+
+    with TestClient(app) as client:
+        assert client.post(
+            "/api/auth/signup",
+            json={"name": "Buyer One", "email": "buyer1@example.com", "password": "Password123"},
+        ).status_code == 201
+        assert client.post(
+            "/api/auth/login",
+            json={"email": "buyer1@example.com", "password": "Password123"},
+        ).status_code == 200
+        buyer = client.get("/api/auth/me").json()["user"]
+
+        # Record a paid order directly
+        billing.db.execute(
+            """
+            INSERT INTO payment_orders (order_id, user_id, plan_id, amount_paise, currency, mode, status, payment_id, created_at, paid_at)
+            VALUES (?, ?, ?, ?, 'INR', 'razorpay', 'paid', ?, '2026-12-22T06:00:00+00:00', '2026-12-22T06:01:00+00:00')
+            """,
+            ("order_TESTINV99", buyer["user_id"], "surya-core", 29900, "pay_LIVE12345"),
+            commit=True,
+        )
+
+        # User sees their invoice in /api/billing/orders
+        orders = client.get("/api/billing/orders").json()["orders"]
+        assert len(orders) == 1
+        assert orders[0]["invoice_no"] == "INV-SURYA-ESTINV99"
+        assert orders[0]["amount_inr"] == 299
+
+        # Downloading returns a valid PDF with full itemized billing details
+        inv_res = client.get(orders[0]["invoice_url"])
+        assert inv_res.status_code == 200
+        assert inv_res.headers["content-type"] == "application/pdf"
+        assert "attachment" in inv_res.headers["content-disposition"]
+        assert inv_res.content.startswith(b"%PDF")
+
+        text = "\n".join((p.extract_text() or "") for p in PdfReader(io.BytesIO(inv_res.content)).pages)
+        assert "SURYA AI" in text
+        assert "INV-SURYA-ESTINV99" in text
+        assert "buyer1@example.com" in text
+        assert "Surya Core" in text
+        assert "order_TESTINV99" in text
+        assert "pay_LIVE12345" in text
+        assert "299.00" in text
+
+        # Another user cannot view or download Buyer One's invoice (403)
+        with TestClient(app) as other:
+            assert other.post(
+                "/api/auth/signup",
+                json={"name": "Other User", "email": "otherinv@example.com", "password": "Password123"},
+            ).status_code == 201
+            assert other.post(
+                "/api/auth/login",
+                json={"email": "otherinv@example.com", "password": "Password123"},
+            ).status_code == 200
+            assert other.get("/api/billing/orders").json()["orders"] == []
+            assert other.get("/api/billing/orders/order_TESTINV99/invoice").status_code == 403
+
+    billing.close()
+    users.close()
+    agent.close()

@@ -1,17 +1,68 @@
 {
+  "id": "/",
   "name": "Surya AI",
   "short_name": "Surya AI",
-  "description": "Personal AI assistant with Document RAG, PDF & Image studio, Deep Research, and voice.",
+  "description": "Personal AI assistant with Document RAG, PDF & Image studio, Deep Research, Invoices, and hands-free voice.",
+  "lang": "en",
+  "dir": "ltr",
   "start_url": "/",
+  "scope": "/",
   "display": "standalone",
+  "display_override": ["window-controls-overlay", "standalone", "minimal-ui"],
+  "orientation": "portrait-primary",
   "background_color": "#0e1117",
   "theme_color": "#0e1117",
+  "prefer_related_applications": false,
+  "categories": ["productivity", "education", "utilities"],
   "icons": [
     {
-      "src": "data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 192 192'%3E%3Crect width='192' height='192' rx='40' fill='%230e1117'/%3E%3Ccircle cx='96' cy='96' r='70' fill='none' stroke='%2360a5fa' stroke-width='10'/%3E%3Ctext x='96' y='120' font-family='Arial' font-size='88' font-weight='bold' text-anchor='middle' fill='%23fbbf24'%3ES%3C/text%3E%3C/svg%3E",
+      "src": "/icon-192.png",
       "sizes": "192x192",
-      "type": "image/svg+xml",
-      "purpose": "any maskable"
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "/icon-192.png",
+      "sizes": "192x192",
+      "type": "image/png",
+      "purpose": "maskable"
+    },
+    {
+      "src": "/icon-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "/icon-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "maskable"
+    }
+  ],
+  "screenshots": [
+    {
+      "src": "/screenshot-desktop.png",
+      "sizes": "1280x720",
+      "type": "image/png",
+      "form_factor": "wide",
+      "label": "Surya AI Desktop Chat, PDF & Image Studio"
+    },
+    {
+      "src": "/screenshot-mobile.png",
+      "sizes": "540x960",
+      "type": "image/png",
+      "form_factor": "narrow",
+      "label": "Surya AI Mobile Assistant with Hands-Free Voice"
+    }
+  ],
+  "shortcuts": [
+    {
+      "name": "New Chat",
+      "short_name": "New Chat",
+      "description": "Start a new conversation with Surya AI",
+      "url": "/",
+      "icons": [{ "src": "/icon-192.png", "sizes": "192x192", "type": "image/png" }]
     }
   ]
 }

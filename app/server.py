@@ -38,7 +38,7 @@ from app.email_service import (
     send_payment_receipt_email,
     send_verification_email,
 )
-from app.generators import build_docx_bytes, build_html_bytes, build_pdf_bytes
+from app.generators import build_docx_bytes, build_html_bytes, build_invoice_pdf_bytes, build_pdf_bytes
 from app.memory import create_sqlite_backup, export_json_backup
 from app.models import DEFAULT_MODEL_ID, SURYA_MODELS, plan_allows_model
 from app.ratelimit import SlidingWindowLimiter
@@ -462,6 +462,26 @@ def create_app(
     @app.get("/sw.js", include_in_schema=False)
     def serve_sw() -> FileResponse:
         return FileResponse(STATIC_DIR / "sw.js", media_type="application/javascript")
+
+    @app.get("/icon-192.png", include_in_schema=False)
+    def serve_icon_192() -> FileResponse:
+        return FileResponse(STATIC_DIR / "icon-192.png", media_type="image/png")
+
+    @app.get("/icon-512.png", include_in_schema=False)
+    def serve_icon_512() -> FileResponse:
+        return FileResponse(STATIC_DIR / "icon-512.png", media_type="image/png")
+
+    @app.get("/apple-touch-icon.png", include_in_schema=False)
+    def serve_apple_icon() -> FileResponse:
+        return FileResponse(STATIC_DIR / "apple-touch-icon.png", media_type="image/png")
+
+    @app.get("/screenshot-desktop.png", include_in_schema=False)
+    def serve_shot_desktop() -> FileResponse:
+        return FileResponse(STATIC_DIR / "screenshot-desktop.png", media_type="image/png")
+
+    @app.get("/screenshot-mobile.png", include_in_schema=False)
+    def serve_shot_mobile() -> FileResponse:
+        return FileResponse(STATIC_DIR / "screenshot-mobile.png", media_type="image/png")
 
     @app.get("/robots.txt", include_in_schema=False)
     def robots_txt() -> PlainTextResponse:
@@ -909,15 +929,110 @@ def create_app(
             raise HTTPException(status_code=503, detail=str(exc)) from exc
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
+        plan_spec = SURYA_MODELS.get(sub["plan_id"], SURYA_MODELS["surya-core"])
+        inv_no = f"INV-SURYA-{payload.razorpay_order_id[-8:].upper()}"
+        inv_pdf = build_invoice_pdf_bytes(
+            invoice_no=inv_no,
+            customer_name=current_user["name"],
+            customer_email=current_user["email"],
+            customer_id=current_user["user_id"],
+            plan_name=plan_spec.display_name,
+            plan_tier=plan_spec.tier,
+            duration_days=plan_spec.duration_days or 30,
+            message_limit=plan_spec.monthly_message_limit,
+            daily_image_limit=plan_spec.daily_image_limit,
+            amount_inr=plan_spec.price_inr,
+            currency="INR",
+            order_id=payload.razorpay_order_id,
+            payment_id=payload.razorpay_payment_id,
+            status="paid",
+            paid_at=datetime.now(timezone.utc).isoformat(),
+            expires_at=sub.get("expires_at", ""),
+            support_email=app.state.settings.support_email,
+        )
         send_payment_receipt_email(
             app.state.settings,
             to_email=current_user["email"],
             plan_name=sub["display_name"],
             order_id=payload.razorpay_order_id,
             payment_id=payload.razorpay_payment_id,
-            amount_inr=SURYA_MODELS.get(sub["plan_id"], SURYA_MODELS["surya-core"]).price_inr,
+            amount_inr=plan_spec.price_inr,
+            invoice_pdf_bytes=inv_pdf,
+            invoice_no=inv_no,
         )
-        return {"status": "upgraded", "subscription": sub}
+        return {
+            "status": "upgraded",
+            "subscription": sub,
+            "invoice_no": inv_no,
+            "invoice_url": f"/api/billing/orders/{payload.razorpay_order_id}/invoice",
+        }
+
+    @app.get("/api/billing/orders")
+    def list_my_orders(current_user: dict[str, str] = Depends(get_current_user)) -> dict:
+        billing: BillingStore = app.state.billing
+        rows = billing.list_orders(current_user["user_id"])
+        out = []
+        for r in rows:
+            spec = SURYA_MODELS.get(r["plan_id"], SURYA_MODELS["surya-core"])
+            inv_no = f"INV-SURYA-{str(r['order_id'])[-8:].upper()}"
+            out.append(
+                {
+                    **r,
+                    "plan_name": spec.display_name,
+                    "amount_inr": int(r.get("amount_paise") or 0) // 100,
+                    "invoice_no": inv_no,
+                    "invoice_url": f"/api/billing/orders/{r['order_id']}/invoice",
+                }
+            )
+        return {"orders": out}
+
+    @app.get("/api/billing/orders/{order_id}/invoice")
+    def download_invoice_pdf(
+        order_id: str,
+        current_user: dict[str, str] = Depends(get_current_user),
+    ) -> Response:
+        billing: BillingStore = app.state.billing
+        order = billing.get_order_by_id(order_id)
+        if not order:
+            raise HTTPException(status_code=404, detail="Invoice order not found.")
+        if order["user_id"] != current_user["user_id"] and current_user.get("role") != "admin":
+            raise HTTPException(status_code=403, detail="You do not have access to this invoice.")
+        if order.get("status") != "paid":
+            raise HTTPException(status_code=400, detail="Invoice is available only for paid orders.")
+
+        owner = app.state.users.get_user_by_id(order["user_id"]) or current_user
+        sub = billing.get_subscription(order["user_id"])
+        spec = SURYA_MODELS.get(order["plan_id"], SURYA_MODELS["surya-core"])
+        inv_no = f"INV-SURYA-{order_id[-8:].upper()}"
+        amount_inr = int(order.get("amount_paise") or 0) / 100.0
+        pdf_bytes = build_invoice_pdf_bytes(
+            invoice_no=inv_no,
+            customer_name=owner.get("name", "Surya AI User"),
+            customer_email=owner.get("email", ""),
+            customer_id=order["user_id"],
+            plan_name=spec.display_name,
+            plan_tier=spec.tier,
+            duration_days=spec.duration_days or 30,
+            message_limit=spec.monthly_message_limit,
+            daily_image_limit=spec.daily_image_limit,
+            amount_inr=amount_inr if amount_inr > 0 else spec.price_inr,
+            currency=str(order.get("currency") or "INR"),
+            order_id=order["order_id"],
+            payment_id=str(order.get("payment_id") or ""),
+            status=str(order.get("status") or "paid"),
+            paid_at=str(order.get("paid_at") or order.get("created_at") or ""),
+            expires_at=sub.get("expires_at", "") if sub.get("plan_id") == order["plan_id"] else "",
+            support_email=app.state.settings.support_email,
+            payment_mode=str(order.get("mode") or "Razorpay").title(),
+        )
+        return Response(
+            content=pdf_bytes,
+            media_type="application/pdf",
+            headers={
+                "Content-Disposition": f'attachment; filename="SuryaAI-Invoice-{inv_no}.pdf"',
+                "Cache-Control": "no-store",
+            },
+        )
 
     @app.post("/api/billing/orders/{order_id}/sync")
     def sync_order(

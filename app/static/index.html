@@ -4,7 +4,11 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <meta name="theme-color" content="#0e1117" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+  <meta name="apple-mobile-web-app-title" content="Surya AI" />
   <link rel="manifest" href="/manifest.json" />
+  <link rel="apple-touch-icon" href="/apple-touch-icon.png" />
   <title>Surya AI</title>
   <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Ccircle cx='32' cy='32' r='28' fill='%230e1117' stroke='%2360a5fa' stroke-width='4'/%3E%3Ctext x='32' y='42' font-family='Arial' font-size='30' font-weight='bold' text-anchor='middle' fill='%23fbbf24'%3ES%3C/text%3E%3C/svg%3E" />
   <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.css" crossorigin="anonymous" />
@@ -1666,6 +1670,9 @@
           <button type="button" class="settings-item hidden" id="open-admin-btn">
             <span class="settings-item-left"><span>&#128737;</span><span>Admin dashboard</span></span>
           </button>
+          <button type="button" class="settings-item hidden" id="install-app-btn">
+            <span class="settings-item-left"><span>&#128241;</span><span>Install Surya AI App</span></span>
+          </button>
           <button type="button" class="settings-item" id="open-help-btn">
             <span class="settings-item-left"><span>&#10067;</span><span>Help &amp; policies</span></span>
           </button>
@@ -2032,6 +2039,11 @@
       <div id="upgrade-reason" class="alert error hidden"></div>
       <div id="razorpay-note" style="font-size:0.8rem; color:var(--muted);"></div>
       <div class="plans-grid" id="plans-grid"></div>
+      <div class="settings-sep" style="margin:6px 0;"></div>
+      <div>
+        <div style="font-size:0.86rem; font-weight:600; margin-bottom:6px;">Billing &amp; Invoices</div>
+        <div id="invoices-list" class="modal-list" style="max-height:170px; overflow-y:auto;"></div>
+      </div>
       <div style="font-size:0.75rem; color:var(--muted); display:flex; gap:12px; flex-wrap:wrap;">
         <a href="/policies/terms" target="_blank" style="color:var(--accent-1);">Terms</a>
         <a href="/policies/privacy" target="_blank" style="color:var(--accent-1);">Privacy</a>
@@ -4957,7 +4969,16 @@
           selectedModelId = vData.subscription.plan_id;
           await loadBillingState();
           document.getElementById("upgrade-modal").classList.add("hidden");
-          appendMessage("assistant", `Payment verified via Razorpay! Upgraded to **${vData.subscription.display_name}**.`);
+          const invLine = vData.invoice_url
+            ? `\n\n[Download PDF Invoice (${vData.invoice_no})](${vData.invoice_url})`
+            : "";
+          appendMessage(
+            "assistant",
+            `Payment verified via Razorpay! Upgraded to **${vData.subscription.display_name}**.${invLine}`
+          );
+          if (vData.invoice_url) {
+            triggerDirectDownload(vData.invoice_url, `SuryaAI-Invoice-${vData.invoice_no || "receipt"}.pdf`);
+          }
         },
       });
       rzp.open();
@@ -5009,7 +5030,50 @@
         card.appendChild(btn);
         grid.appendChild(card);
       }
+      loadMyInvoices();
       modal.classList.remove("hidden");
+    }
+
+    async function loadMyInvoices() {
+      const box = document.getElementById("invoices-list");
+      if (!box) return;
+      try {
+        const res = await fetch("/api/billing/orders");
+        if (!res.ok) {
+          box.innerHTML = `<div style="font-size:0.8rem; color:var(--muted);">No invoices yet.</div>`;
+          return;
+        }
+        const data = await res.json();
+        const orders = Array.isArray(data.orders) ? data.orders : [];
+        if (!orders.length) {
+          box.innerHTML = `<div style="font-size:0.8rem; color:var(--muted);">No purchases yet. Invoices appear here automatically after upgrading.</div>`;
+          return;
+        }
+        box.innerHTML = "";
+        for (const ord of orders) {
+          const row = document.createElement("div");
+          row.className = "modal-row";
+          const dt = String(ord.paid_at || ord.created_at || "").slice(0, 10);
+          const isPaid = ord.status === "paid";
+          row.innerHTML =
+            `<div style="min-width:0;">` +
+            `<div style="font-size:0.84rem; font-weight:600;">${escapeHtml(ord.plan_name)} &bull; Rs.${ord.amount_inr} ` +
+            `<span class="status-chip ${isPaid ? "on" : "off"}" style="margin-left:4px;">${escapeHtml(String(ord.status).toUpperCase())}</span></div>` +
+            `<div style="font-size:0.73rem; color:var(--muted);">${escapeHtml(ord.invoice_no)} &bull; ${escapeHtml(dt)}</div>` +
+            `</div>`;
+          if (isPaid) {
+            const dl = document.createElement("button");
+            dl.type = "button";
+            dl.className = "perm-btn primary";
+            dl.textContent = "Invoice PDF";
+            dl.onclick = () => triggerDirectDownload(ord.invoice_url, `SuryaAI-Invoice-${ord.invoice_no}.pdf`);
+            row.appendChild(dl);
+          }
+          box.appendChild(row);
+        }
+      } catch {
+        box.innerHTML = `<div style="font-size:0.8rem; color:var(--muted);">Could not load invoices.</div>`;
+      }
     }
 
     document.getElementById("open-upgrade-btn").onclick = () => { closeSettingsPopover(); openUpgradeModal(); };
@@ -5409,6 +5473,30 @@
     }
 
     bootstrap();
+
+    // PWA Install App prompt (Android, Windows, Chrome, Edge)
+    let deferredInstallPrompt = null;
+    const installAppBtn = document.getElementById("install-app-btn");
+    window.addEventListener("beforeinstallprompt", (e) => {
+      e.preventDefault();
+      deferredInstallPrompt = e;
+      if (installAppBtn) installAppBtn.classList.remove("hidden");
+    });
+    window.addEventListener("appinstalled", () => {
+      deferredInstallPrompt = null;
+      if (installAppBtn) installAppBtn.classList.add("hidden");
+      showToast("Surya AI app installed!", "success");
+    });
+    if (installAppBtn) {
+      installAppBtn.onclick = async () => {
+        closeSettingsPopover();
+        if (!deferredInstallPrompt) return;
+        deferredInstallPrompt.prompt();
+        await deferredInstallPrompt.userChoice;
+        deferredInstallPrompt = null;
+        installAppBtn.classList.add("hidden");
+      };
+    }
 
     /* ================= 3D SOLAR SPHERE + PARTICLE FIELD & CARD TILT ================= */
     (function initSurya3D() {

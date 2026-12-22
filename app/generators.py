@@ -897,3 +897,264 @@ class GeneratedFileStore:
 
     def close(self) -> None:
         self.db.close()
+
+
+def build_invoice_pdf_bytes(
+    *,
+    invoice_no: str,
+    customer_name: str,
+    customer_email: str,
+    customer_id: str,
+    plan_name: str,
+    plan_tier: str,
+    duration_days: int,
+    message_limit: int,
+    daily_image_limit: int,
+    amount_inr: int | float,
+    currency: str,
+    order_id: str,
+    payment_id: str,
+    status: str,
+    paid_at: str,
+    expires_at: str = "",
+    support_email: str = "support@surya-ai.local",
+    payment_mode: str = "Razorpay",
+) -> bytes:
+    """Generate a professional, itemized PDF invoice/receipt for Surya AI plan purchases."""
+    buf = io.BytesIO()
+    doc = SimpleDocTemplate(
+        buf,
+        pagesize=A4,
+        leftMargin=1.8 * cm,
+        rightMargin=1.8 * cm,
+        topMargin=1.6 * cm,
+        bottomMargin=1.8 * cm,
+        title=f"Surya AI Invoice {invoice_no}",
+        author="Surya AI Billing",
+    )
+    avail_w = A4[0] - 3.6 * cm
+
+    s_brand = ParagraphStyle(
+        "inv_brand", fontName="Helvetica-Bold", fontSize=22, leading=26, textColor=colors.HexColor("#0f172a")
+    )
+    s_sub = ParagraphStyle(
+        "inv_sub", fontName="Helvetica", fontSize=9, leading=13, textColor=colors.HexColor("#475569")
+    )
+    s_badge = ParagraphStyle(
+        "inv_badge",
+        fontName="Helvetica-Bold",
+        fontSize=12,
+        leading=15,
+        alignment=2,
+        textColor=colors.HexColor("#059669") if status.lower() == "paid" else colors.HexColor("#b45309"),
+    )
+    s_label = ParagraphStyle(
+        "inv_label", fontName="Helvetica-Bold", fontSize=8.5, leading=12, textColor=colors.HexColor("#64748b")
+    )
+    s_val = ParagraphStyle(
+        "inv_val", fontName="Helvetica", fontSize=9.5, leading=13.5, textColor=colors.HexColor("#0f172a")
+    )
+    s_th = ParagraphStyle(
+        "inv_th", fontName="Helvetica-Bold", fontSize=9, leading=12, textColor=colors.white
+    )
+    s_td = ParagraphStyle(
+        "inv_td", fontName="Helvetica", fontSize=9.2, leading=13, textColor=colors.HexColor("#0f172a")
+    )
+    s_td_r = ParagraphStyle(
+        "inv_td_r", fontName="Helvetica", fontSize=9.2, leading=13, alignment=2, textColor=colors.HexColor("#0f172a")
+    )
+    s_total_lbl = ParagraphStyle(
+        "inv_tlbl", fontName="Helvetica-Bold", fontSize=11, leading=14, alignment=2, textColor=colors.HexColor("#0f172a")
+    )
+    s_total_val = ParagraphStyle(
+        "inv_tval", fontName="Helvetica-Bold", fontSize=12, leading=15, alignment=2, textColor=colors.HexColor("#1d4ed8")
+    )
+    s_note = ParagraphStyle(
+        "inv_note", fontName="Helvetica", fontSize=8.2, leading=12, textColor=colors.HexColor("#64748b")
+    )
+
+    date_str = (paid_at or datetime.now(timezone.utc).isoformat())[:19].replace("T", " ") + " UTC"
+    exp_str = expires_at[:10] if expires_at else f"{duration_days} days from purchase"
+    amt_str = f"{currency.upper()} {float(amount_inr):,.2f}"
+    status_label = "PAID & VERIFIED" if status.lower() == "paid" else status.upper()
+
+    story: list = []
+
+    # 1. Brand Header
+    header_tbl = Table(
+        [
+            [
+                Paragraph("SURYA AI", s_brand),
+                Paragraph(f"INVOICE<br/><font size='9'>{xml_escape(status_label)}</font>", s_badge),
+            ],
+            [
+                Paragraph("Original AI Assistant &bull; Created by Suryansh", s_sub),
+                Paragraph(f"Invoice #: <b>{xml_escape(invoice_no)}</b><br/>Date: {xml_escape(date_str)}", s_td_r),
+            ],
+        ],
+        colWidths=[avail_w * 0.58, avail_w * 0.42],
+    )
+    header_tbl.setStyle(
+        TableStyle(
+            [
+                ("VALIGN", (0, 0), (-1, -1), "TOP"),
+                ("LEFTPADDING", (0, 0), (-1, -1), 0),
+                ("RIGHTPADDING", (0, 0), (-1, -1), 0),
+                ("TOPPADDING", (0, 0), (-1, -1), 2),
+                ("BOTTOMPADDING", (0, 0), (-1, -1), 4),
+            ]
+        )
+    )
+    story.append(header_tbl)
+    story.append(Spacer(1, 6))
+    story.append(HRFlowable(width="100%", thickness=1.5, color=colors.HexColor("#2563eb")))
+    story.append(Spacer(1, 14))
+
+    # 2. Billed To / Sold By
+    party_tbl = Table(
+        [
+            [
+                Paragraph("BILLED TO", s_label),
+                Paragraph("ISSUED BY", s_label),
+            ],
+            [
+                Paragraph(
+                    f"<b>{xml_escape(customer_name or 'Surya AI User')}</b><br/>"
+                    f"{xml_escape(customer_email)}<br/>"
+                    f"<font size='8' color='#64748b'>Account ID: {xml_escape(customer_id)}</font>",
+                    s_val,
+                ),
+                Paragraph(
+                    "<b>Surya AI</b><br/>"
+                    "Subscription &amp; Digital Services<br/>"
+                    f"Support: {xml_escape(support_email)}",
+                    s_val,
+                ),
+            ],
+        ],
+        colWidths=[avail_w * 0.5, avail_w * 0.5],
+    )
+    party_tbl.setStyle(
+        TableStyle(
+            [
+                ("VALIGN", (0, 0), (-1, -1), "TOP"),
+                ("LEFTPADDING", (0, 0), (-1, -1), 0),
+                ("RIGHTPADDING", (0, 0), (-1, -1), 6),
+                ("BOTTOMPADDING", (0, 0), (-1, 0), 3),
+            ]
+        )
+    )
+    story.append(party_tbl)
+    story.append(Spacer(1, 16))
+
+    # 3. Itemized Line-Item Table
+    desc_html = (
+        f"<b>{xml_escape(plan_name)}</b> ({xml_escape(plan_tier.upper())} Plan)<br/>"
+        f"<font size='8.3' color='#475569'>"
+        f"Duration: {duration_days} days &bull; Up to {message_limit:,} messages/month &bull; "
+        f"{daily_image_limit} AI images/day &bull; Vision, PDF &amp; Tools included<br/>"
+        f"Valid through: {xml_escape(exp_str)}"
+        "</font>"
+    )
+    items_tbl = Table(
+        [
+            [
+                Paragraph("DESCRIPTION", s_th),
+                Paragraph("QTY", s_th),
+                Paragraph("RATE", s_th),
+                Paragraph("AMOUNT", s_th),
+            ],
+            [
+                Paragraph(desc_html, s_td),
+                Paragraph("1", s_td),
+                Paragraph(xml_escape(amt_str), s_td_r),
+                Paragraph(f"<b>{xml_escape(amt_str)}</b>", s_td_r),
+            ],
+        ],
+        colWidths=[avail_w * 0.56, avail_w * 0.1, avail_w * 0.17, avail_w * 0.17],
+    )
+    items_tbl.setStyle(
+        TableStyle(
+            [
+                ("BACKGROUND", (0, 0), (-1, 0), colors.HexColor("#1e293b")),
+                ("TEXTCOLOR", (0, 0), (-1, 0), colors.white),
+                ("VALIGN", (0, 0), (-1, -1), "TOP"),
+                ("LEFTPADDING", (0, 0), (-1, -1), 8),
+                ("RIGHTPADDING", (0, 0), (-1, -1), 8),
+                ("TOPPADDING", (0, 0), (-1, -1), 9),
+                ("BOTTOMPADDING", (0, 0), (-1, -1), 9),
+                ("BOX", (0, 0), (-1, -1), 0.7, colors.HexColor("#cbd5e1")),
+                ("LINEBELOW", (0, 1), (-1, 1), 0.7, colors.HexColor("#cbd5e1")),
+                ("ALIGN", (2, 0), (3, -1), "RIGHT"),
+            ]
+        )
+    )
+    story.append(items_tbl)
+    story.append(Spacer(1, 10))
+
+    # 4. Totals Box
+    totals_tbl = Table(
+        [
+            ["", Paragraph("Subtotal", s_td_r), Paragraph(xml_escape(amt_str), s_td_r)],
+            ["", Paragraph("Taxes / Fees (inclusive)", s_td_r), Paragraph(f"{xml_escape(currency.upper())} 0.00", s_td_r)],
+            ["", Paragraph("Total Paid", s_total_lbl), Paragraph(xml_escape(amt_str), s_total_val)],
+        ],
+        colWidths=[avail_w * 0.55, avail_w * 0.27, avail_w * 0.18],
+    )
+    totals_tbl.setStyle(
+        TableStyle(
+            [
+                ("LEFTPADDING", (1, 0), (-1, -1), 6),
+                ("RIGHTPADDING", (1, 0), (-1, -1), 8),
+                ("TOPPADDING", (0, 0), (-1, -1), 4),
+                ("BOTTOMPADDING", (0, 0), (-1, -1), 4),
+                ("LINEABOVE", (1, 2), (2, 2), 1.0, colors.HexColor("#1e293b")),
+                ("BACKGROUND", (1, 2), (2, 2), colors.HexColor("#eff6ff")),
+            ]
+        )
+    )
+    story.append(totals_tbl)
+    story.append(Spacer(1, 16))
+
+    # 5. Payment Transaction Details Box
+    tx_tbl = Table(
+        [
+            [Paragraph("PAYMENT DETAILS", s_label), ""],
+            [Paragraph("Payment Gateway", s_td), Paragraph(f"<b>{xml_escape(payment_mode or 'Razorpay')}</b> (Verified Signature)", s_td)],
+            [Paragraph("Order ID", s_td), Paragraph(xml_escape(order_id), s_td)],
+            [Paragraph("Payment ID", s_td), Paragraph(xml_escape(payment_id or "Captured"), s_td)],
+            [Paragraph("Status", s_td), Paragraph(f"<b>{xml_escape(status_label)}</b>", s_td)],
+        ],
+        colWidths=[avail_w * 0.34, avail_w * 0.66],
+    )
+    tx_tbl.setStyle(
+        TableStyle(
+            [
+                ("SPAN", (0, 0), (1, 0)),
+                ("BACKGROUND", (0, 0), (-1, -1), colors.HexColor("#f8fafc")),
+                ("BOX", (0, 0), (-1, -1), 0.7, colors.HexColor("#cbd5e1")),
+                ("LEFTPADDING", (0, 0), (-1, -1), 10),
+                ("RIGHTPADDING", (0, 0), (-1, -1), 10),
+                ("TOPPADDING", (0, 0), (-1, -1), 5),
+                ("BOTTOMPADDING", (0, 0), (-1, -1), 5),
+                ("LINEBELOW", (0, 0), (1, 0), 0.5, colors.HexColor("#e2e8f0")),
+            ]
+        )
+    )
+    story.append(tx_tbl)
+    story.append(Spacer(1, 18))
+
+    # 6. Footer / Trust Disclaimer
+    story.append(HRFlowable(width="100%", thickness=0.6, color=colors.HexColor("#cbd5e1")))
+    story.append(Spacer(1, 8))
+    story.append(
+        Paragraph(
+            "Thank you for trusting <b>Surya AI</b>. This is a computer-generated invoice/receipt "
+            "for your digital subscription and does not require a physical signature. "
+            f"For billing questions, refunds, or support, contact <b>{xml_escape(support_email)}</b>.",
+            s_note,
+        )
+    )
+
+    doc.build(story)
+    return buf.getvalue()

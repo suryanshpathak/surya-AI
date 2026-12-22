@@ -6,7 +6,14 @@ from app.config import Settings
 logger = logging.getLogger("surya.email")
 
 
-def _send_email(settings: Settings, to_email: str, subject: str, body: str) -> bool:
+def _send_email(
+    settings: Settings,
+    to_email: str,
+    subject: str,
+    body: str,
+    attachment_bytes: bytes | None = None,
+    attachment_filename: str = "",
+) -> bool:
     if not settings.smtp_host:
         logger.warning(
             "SMTP_HOST is not configured. Email '%s' for %s was not sent over SMTP.",
@@ -20,6 +27,13 @@ def _send_email(settings: Settings, to_email: str, subject: str, body: str) -> b
     msg["From"] = settings.smtp_from or settings.smtp_user or "no-reply@surya-ai.local"
     msg["To"] = to_email
     msg.set_content(body)
+    if attachment_bytes and attachment_filename:
+        msg.add_attachment(
+            attachment_bytes,
+            maintype="application",
+            subtype="pdf",
+            filename=attachment_filename,
+        )
 
     pw = (
         settings.smtp_pass.replace(" ", "")
@@ -88,23 +102,30 @@ def send_payment_receipt_email(
     order_id: str,
     payment_id: str,
     amount_inr: int | float,
+    invoice_pdf_bytes: bytes | None = None,
+    invoice_no: str = "",
 ) -> bool:
-    """Send a payment receipt email after a successful Razorpay upgrade (best-effort)."""
+    """Send a payment receipt email (with PDF invoice attached) after a Razorpay upgrade."""
     try:
+        fname = f"SuryaAI-Invoice-{invoice_no or order_id[-8:]}.pdf"
         return _send_email(
             settings=settings,
             to_email=to_email,
-            subject=f"Surya AI — Payment Receipt ({plan_name})",
+            subject=f"Surya AI — Invoice & Receipt ({plan_name})",
             body=(
                 f"Thank you for upgrading to {plan_name} on Surya AI!\n\n"
+                f"Invoice #: {invoice_no or order_id}\n"
                 f"Plan: {plan_name}\n"
                 f"Amount Paid: Rs. {amount_inr}\n"
                 f"Razorpay Order ID: {order_id}\n"
                 f"Razorpay Payment ID: {payment_id}\n\n"
-                "Your upgraded plan is active for 30 days. Enjoy Surya AI!\n\n"
+                "Your upgraded plan is active for 30 days. Your detailed PDF invoice is attached "
+                "(and always downloadable under Upgrade Plan -> Billing & Invoices).\n\n"
                 f"Support: {settings.support_email}\n"
                 "— Surya AI Billing"
             ),
+            attachment_bytes=invoice_pdf_bytes,
+            attachment_filename=fname if invoice_pdf_bytes else "",
         )
     except Exception as exc:
         logger.warning("Could not send payment receipt to %s: %s", to_email, exc)
