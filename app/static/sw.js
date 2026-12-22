@@ -1,4 +1,4 @@
-const CACHE_NAME = "surya-ai-shell-v2";
+const CACHE_NAME = "surya-ai-shell-v3";
 const SHELL_URLS = [
   "/",
   "/manifest.json",
@@ -25,7 +25,12 @@ self.addEventListener("activate", (event) => {
 
 self.addEventListener("fetch", (event) => {
   const url = new URL(event.request.url);
-  if (event.request.method !== "GET" || url.pathname.startsWith("/api/")) {
+  // NEVER intercept cross-origin requests (Razorpay Checkout, CDNs, fonts) or API calls
+  if (
+    event.request.method !== "GET" ||
+    url.origin !== self.location.origin ||
+    url.pathname.startsWith("/api/")
+  ) {
     return;
   }
 
