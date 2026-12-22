@@ -236,6 +236,20 @@ def load_settings() -> Settings:
     )
 
 
+SURYA_LANGUAGES: dict[str, str] = {
+    "en": "English",
+    "hi": "Hindi",
+    "mr": "Marathi",
+    "ta": "Tamil",
+    "te": "Telugu",
+    "gu": "Gujarati",
+    "bn": "Bengali",
+    "es": "Spanish",
+    "fr": "French",
+    "de": "German",
+}
+
+
 def build_system_prompt(
     topic: str | None = None,
     memories: list[str] | None = None,
@@ -243,9 +257,25 @@ def build_system_prompt(
     model_name: str = "Surya Mini",
     persona: str = "default",
     mode: str = "chat",
+    gem_name: str = "",
+    gem_instructions: str = "",
+    language: str = "en",
 ) -> str:
-    """Build the system instruction with optional mode, persona, topic focus, memories, and uploaded docs."""
+    """Build the system instruction with optional gem, mode, persona, language, topic, memories, and docs."""
     parts = [f"{DEFAULT_SYSTEM_PROMPT} You are currently running as {model_name}."]
+
+    lang_code = (language or "en").strip().lower()
+    if lang_code != "en" and lang_code in SURYA_LANGUAGES:
+        parts.append(
+            f"Respond naturally in {SURYA_LANGUAGES[lang_code]} unless the user explicitly asks for another language."
+        )
+
+    if (gem_instructions or "").strip():
+        label = (gem_name or "Custom Surya Agent").strip()
+        parts.append(
+            f"ACTIVE CUSTOM SURYA AGENT ('{label}'): Follow these user-defined instructions:\n"
+            f"{gem_instructions.strip()}"
+        )
 
     _, mode_instruction = SURYA_MODES.get((mode or "chat").strip().lower(), SURYA_MODES["chat"])
     if mode_instruction:

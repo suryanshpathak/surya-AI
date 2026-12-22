@@ -368,6 +368,110 @@ def build_pdf_bytes(
     return buf.getvalue()
 
 
+def build_docx_bytes(title: str, markdown_content: str, subtitle: str = "") -> bytes:
+    """Build a valid OOXML .docx document from Markdown content using stdlib zipfile."""
+    import zipfile
+
+    def _p_xml(text: str, bold: bool = False, size_half_pt: int = 22) -> str:
+        safe = xml_escape(text)
+        b_tag = "<w:b/>" if bold else ""
+        return (
+            "<w:p><w:r>"
+            f"<w:rPr>{b_tag}<w:sz w:val=\"{size_half_pt}\"/><w:szCs w:val=\"{size_half_pt}\"/></w:rPr>"
+            f"<w:t xml:space=\"preserve\">{safe}</w:t>"
+            "</w:r></w:p>"
+        )
+
+    paragraphs: list[str] = []
+    if title.strip():
+        paragraphs.append(_p_xml(title.strip(), bold=True, size_half_pt=36))
+    if subtitle.strip():
+        paragraphs.append(_p_xml(subtitle.strip(), bold=False, size_half_pt=22))
+
+    for raw in (markdown_content or "").replace("\r\n", "\n").split("\n"):
+        line = raw.strip()
+        if not line:
+            paragraphs.append("<w:p/>")
+        elif line.startswith("### "):
+            paragraphs.append(_p_xml(line[4:], bold=True, size_half_pt=24))
+        elif line.startswith("## "):
+            paragraphs.append(_p_xml(line[3:], bold=True, size_half_pt=28))
+        elif line.startswith("# "):
+            paragraphs.append(_p_xml(line[2:], bold=True, size_half_pt=32))
+        elif line.startswith(("- ", "* ")):
+            clean = re.sub(r"\*\*([^*]+)\*\*", r"\1", line[2:])
+            paragraphs.append(_p_xml(f"• {clean}", bold=False, size_half_pt=22))
+        else:
+            clean = re.sub(r"\*\*([^*]+)\*\*", r"\1", line)
+            clean = re.sub(r"(?<!\*)\*([^*]+)\*(?!\*)", r"\1", clean)
+            paragraphs.append(_p_xml(clean, bold=False, size_half_pt=22))
+
+    doc_xml = (
+        '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+        '<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">'
+        f"<w:body>{''.join(paragraphs)}<w:sectPr/></w:body></w:document>"
+    )
+    content_types = (
+        '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+        '<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">'
+        '<Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>'
+        '<Default Extension="xml" ContentType="application/xml"/>'
+        '<Override PartName="/word/document.xml" '
+        'ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/>'
+        "</Types>"
+    )
+    rels_xml = (
+        '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+        '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">'
+        '<Relationship Id="rId1" '
+        'Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" '
+        'Target="word/document.xml"/>'
+        "</Relationships>"
+    )
+    out = io.BytesIO()
+    with zipfile.ZipFile(out, "w", compression=zipfile.ZIP_DEFLATED) as zf:
+        zf.writestr("[Content_Types].xml", content_types)
+        zf.writestr("_rels/.rels", rels_xml)
+        zf.writestr("word/document.xml", doc_xml)
+    return out.getvalue()
+
+
+def build_html_bytes(title: str, markdown_content: str, subtitle: str = "") -> bytes:
+    """Build a standalone, cleanly styled HTML document from Markdown content."""
+    safe_title = xml_escape(title.strip() or "Surya AI Document")
+    safe_sub = f"<p class='sub'>{xml_escape(subtitle.strip())}</p>" if subtitle.strip() else ""
+    body_lines: list[str] = []
+    for raw in (markdown_content or "").replace("\r\n", "\n").split("\n"):
+        s = raw.strip()
+        if not s:
+            continue
+        esc = xml_escape(s)
+        esc = re.sub(r"\*\*([^*]+)\*\*", r"<strong>\1</strong>", esc)
+        esc = re.sub(r"(?<!\*)\*([^*]+)\*(?!\*)", r"<em>\1</em>", esc)
+        esc = re.sub(r"`([^`]+)`", r"<code>\1</code>", esc)
+        if s.startswith("### "):
+            body_lines.append(f"<h3>{esc[4:]}</h3>")
+        elif s.startswith("## "):
+            body_lines.append(f"<h2>{esc[3:]}</h2>")
+        elif s.startswith("# "):
+            body_lines.append(f"<h1>{esc[2:]}</h1>")
+        elif s.startswith(("- ", "* ")):
+            body_lines.append(f"<li>{esc[2:]}</li>")
+        else:
+            body_lines.append(f"<p>{esc}</p>")
+    page = (
+        f"<!DOCTYPE html><html lang='en'><head><meta charset='UTF-8'/>"
+        f"<meta name='viewport' content='width=device-width,initial-scale=1.0'/>"
+        f"<title>{safe_title}</title>"
+        "<style>body{font-family:system-ui,-apple-system,sans-serif;max-width:780px;margin:32px auto;padding:0 20px;line-height:1.65;color:#1e293b;}"
+        "h1,h2,h3{color:#0f172a;} .sub{color:#64748b;margin-top:-8px;} code{background:#f1f5f9;padding:2px 6px;border-radius:4px;}"
+        "li{margin-left:18px;} footer{margin-top:32px;padding-top:12px;border-top:1px solid #cbd5e1;color:#64748b;font-size:0.85rem;}</style>"
+        f"</head><body><h1>{safe_title}</h1>{safe_sub}{''.join(body_lines)}"
+        "<footer>Generated by Surya AI</footer></body></html>"
+    )
+    return page.encode("utf-8")
+
+
 def _detect_image_mime(raw_bytes: bytes, default_mime: str = "image/jpeg") -> str:
     if raw_bytes.startswith(b"\x89PNG\r\n\x1a\n"):
         return "image/png"
@@ -713,6 +817,15 @@ class GeneratedFileStore:
             "remaining": max(0, limit - used),
             "reached": used >= limit,
         }
+
+    def get_daily_counts(self) -> dict[str, int]:
+        rows = self.db.fetchall("SELECT created_at FROM image_generation_logs")
+        counts: dict[str, int] = {}
+        for r in rows:
+            day = str(r.get("created_at", ""))[:10]
+            if len(day) == 10:
+                counts[day] = counts.get(day, 0) + 1
+        return counts
 
     def save_file(self, user_id: str, filename: str, mime_type: str, content: bytes) -> dict:
         if len(content) > MAX_GENERATED_FILE_BYTES:

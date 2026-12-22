@@ -58,3 +58,33 @@ def send_verification_email(settings: Settings, to_email: str, code: str) -> boo
             "— Surya AI Security"
         ),
     )
+
+
+def send_payment_receipt_email(
+    settings: Settings,
+    to_email: str,
+    plan_name: str,
+    order_id: str,
+    payment_id: str,
+    amount_inr: int | float,
+) -> bool:
+    """Send a payment receipt email after a successful Razorpay upgrade (best-effort)."""
+    try:
+        return _send_email(
+            settings=settings,
+            to_email=to_email,
+            subject=f"Surya AI — Payment Receipt ({plan_name})",
+            body=(
+                f"Thank you for upgrading to {plan_name} on Surya AI!\n\n"
+                f"Plan: {plan_name}\n"
+                f"Amount Paid: Rs. {amount_inr}\n"
+                f"Razorpay Order ID: {order_id}\n"
+                f"Razorpay Payment ID: {payment_id}\n\n"
+                "Your upgraded plan is active for 30 days. Enjoy Surya AI!\n\n"
+                f"Support: {settings.support_email}\n"
+                "— Surya AI Billing"
+            ),
+        )
+    except Exception as exc:
+        logger.warning("Could not send payment receipt to %s: %s", to_email, exc)
+        return False

@@ -4,7 +4,29 @@ import io
 import json
 import zipfile
 from pathlib import Path
-from fastapi.testclient import TestClient
+from fastapi.testclient import TestClient as _BaseTestClient
+
+
+class TestClient(_BaseTestClient):
+    """TestClient mirroring browser fetch() by echoing surya_csrf cookie into X-CSRF-Token."""
+
+    def request(self, method, url, *args, **kwargs):
+        if method.upper() in {"POST", "PUT", "PATCH", "DELETE"}:
+            csrf = self.cookies.get("surya_csrf")
+            headers = dict(kwargs.get("headers") or {})
+            if csrf and not any(k.lower() == "x-csrf-token" for k in headers):
+                headers["X-CSRF-Token"] = csrf
+                kwargs["headers"] = headers
+        return super().request(method, url, *args, **kwargs)
+
+    def stream(self, method, url, *args, **kwargs):
+        if method.upper() in {"POST", "PUT", "PATCH", "DELETE"}:
+            csrf = self.cookies.get("surya_csrf")
+            headers = dict(kwargs.get("headers") or {})
+            if csrf and not any(k.lower() == "x-csrf-token" for k in headers):
+                headers["X-CSRF-Token"] = csrf
+                kwargs["headers"] = headers
+        return super().stream(method, url, *args, **kwargs)
 from langchain_core.messages import AIMessage
 
 from app.agent import ProjectAgent
@@ -1417,6 +1439,466 @@ def test_specialized_surya_modes_in_chat_endpoint(tmp_path: Path) -> None:
         r_unk = client.post("/api/chat", json={"message": "Hi", "mode": "unknown_mode"})
         assert r_unk.status_code == 200
         assert "ACTIVE MODE:" not in r_unk.json()["reply"]
+
+    users.close()
+    agent.close()
+
+
+def test_pin_chats_gems_canvas_compare_ocr_tiers_smart_titles_and_analytics(tmp_path: Path, monkeypatch) -> None:
+    from pypdf import PdfReader
+    from app.agent import _make_smart_title
+    from app.tools import compare_my_documents
+
+    # 1. Smart chat title generation
+    assert _make_smart_title("Can you please explain quantum entanglement?") == "Explain quantum entanglement"
+    assert _make_smart_title("ignored", topic="RAG Design") == "RAG Design"
+
+    # 2. OCR mock for uploaded image doc in RAG
+    monkeypatch.setattr("app.rag._ocr_image_bytes", lambda _b, _m, api_key, model="gemini-3.5-flash-lite": "OCR-SECRET-88")
+
+    settings = make_test_settings(tmp_path, admin_email="boss2@example.com")
+    agent = ProjectAgent(settings=settings, llm=FakeChatModel())
+    users = UserStore(settings.db_path, admin_email=settings.admin_email)
+    billing = BillingStore(settings)
+    app = create_app(
+        custom_agent=agent,
+        custom_settings=settings,
+        custom_user_store=users,
+        custom_billing_store=billing,
+    )
+
+    with TestClient(app) as client:
+        assert client.post(
+            "/api/auth/signup",
+            json={"name": "Boss2", "email": "boss2@example.com", "password": "Password123"},
+        ).status_code == 201
+        assert client.post(
+            "/api/auth/login",
+            json={"email": "boss2@example.com", "password": "Password123"},
+        ).status_code == 200
+        me = client.get("/api/auth/me").json()["user"]
+
+        # 3. Per-tier daily image limits exposed on billing plans
+        plans = client.get("/api/billing/plans").json()["models"]
+        limits = {m["model_id"]: m["daily_image_limit"] for m in plans}
+        assert limits == {"surya-mini": 20, "surya-core": 40, "surya-ultra": 100}
+
+        # 4. Pin / Unpin chats keeps pinned chat at top of list
+        c1 = client.post("/api/chat", json={"message": "Can you write a poem?", "mode": "learning"}).json()
+        c2 = client.post("/api/chat", json={"message": "Second regular chat"}).json()
+        assert client.patch(f"/api/sessions/{c1['session_id']}/pin", json={"pinned": True}).status_code == 200
+        sessions = client.get("/api/sessions").json()["sessions"]
+        assert sessions[0]["session_id"] == c1["session_id"]
+        assert sessions[0]["is_pinned"] == 1
+        assert sessions[0]["title"] == "Write a poem"
+
+        # 5. Custom Surya Agents (Gems) CRUD + instruction/default_mode injection + isolation
+        gem = client.post(
+            "/api/gems",
+            json={
+                "name": "Resume Architect",
+                "description": "ATS resume optimizer",
+                "instructions": "Always respond with ATS-friendly bullet points.",
+                "default_mode": "pdf",
+            },
+        )
+        assert gem.status_code == 201
+        gem_id = gem.json()["gem"]["gem_id"]
+        assert len(client.get("/api/gems").json()["gems"]) == 1
+        gem_reply = client.post(
+            "/api/chat",
+            json={"message": "Review my resume", "gem_id": gem_id},
+        )
+        assert gem_reply.status_code == 200
+        assert "ATS-friendly bullet points" in gem_reply.json()["reply"]
+        assert "Surya PDF Builder" in gem_reply.json()["reply"]
+
+        # 6. Canvas export to PDF
+        canvas_pdf = client.post(
+            "/api/canvas/export-pdf",
+            json={
+                "title": "Canvas Notes",
+                "filename": "canvas_notes.pdf",
+                "content": "# Heading\n\nExported straight from **Surya Canvas**.",
+            },
+        )
+        assert canvas_pdf.status_code == 201
+        fid = canvas_pdf.json()["file"]["file_id"]
+        dl = client.get(f"/api/files/{fid}")
+        assert dl.status_code == 200
+        assert "Canvas Notes" in "\n".join((p.extract_text() or "") for p in PdfReader(io.BytesIO(dl.content)).pages)
+
+        # 7. Upload PNG image via OCR into Knowledge Docs + multi-file compare tool
+        from PIL import Image
+
+        buf = io.BytesIO()
+        Image.new("RGB", (24, 24), color=(255, 255, 255)).save(buf, format="PNG")
+        up_img = client.post(
+            "/api/documents",
+            files={"file": ("scan.png", buf.getvalue(), "image/png")},
+        )
+        assert up_img.status_code == 201
+        assert agent.documents.search(me["user_id"], "OCR-SECRET-88")[0]["filename"] == "scan.png"
+
+        client.post(
+            "/api/documents",
+            files={"file": ("notes_b.txt", b"Second file compares revenue 2026 growth.", "text/plain")},
+        )
+        t_uid = active_user_id.set(me["user_id"])
+        t_doc = active_doc_store.set(agent.documents)
+        try:
+            cmp_out = compare_my_documents.invoke({"filenames": "scan.png,notes_b.txt", "focus": "revenue"})
+            assert "scan.png" in cmp_out
+            assert "notes_b.txt" in cmp_out
+            assert "OCR-SECRET-88" in cmp_out
+        finally:
+            active_doc_store.reset(t_doc)
+            active_user_id.reset(t_uid)
+
+        # 8. Admin Analytics endpoint returns 14-day series + mode breakdown
+        analytics = client.get("/api/admin/analytics")
+        assert analytics.status_code == 200
+        adata = analytics.json()
+        assert len(adata["days"]) == 14
+        assert adata["totals"]["messages_14d"] >= 3
+        assert adata["modes"].get("learning", 0) >= 1
+
+        # Cleanup Gem isolation check
+        assert client.delete(f"/api/gems/{gem_id}").status_code == 200
+        assert client.get("/api/gems").json()["gems"] == []
+
+    billing.close()
+    users.close()
+    agent.close()
+
+
+def test_security_hardening_ssrf_sandbox_lockout_revocation_headers_and_audit(tmp_path: Path, monkeypatch) -> None:
+    # 1. Sandboxed Python runner blocks dangerous imports/calls while allowing safe math
+    assert "Execution blocked" in run_python_code.invoke({"code": "import os\nprint(os.environ)"})
+    assert "Execution blocked" in run_python_code.invoke({"code": "print(open('.env').read())"})
+    assert "Execution blocked" in run_python_code.invoke({"code": "import subprocess"})
+    assert "6" in run_python_code.invoke({"code": "print(sum([1, 2, 3]))"})
+
+    # 2. SSRF redirect bypass blocked
+    class _RedirectResp:
+        status_code = 302
+        headers = {"Location": "http://127.0.0.1:8000/api/health"}
+        text = ""
+
+    monkeypatch.setattr("app.tools._is_public_http_url", lambda u: "example.com" in u)
+    monkeypatch.setattr("app.tools.httpx.Client.get", lambda _s, _u, **_k: _RedirectResp())
+    assert "Blocked redirect" in fetch_webpage.invoke({"url": "https://example.com/redir"})
+
+    # 3. Security headers (CSP, Permissions-Policy, HSTS when cookie_secure=True)
+    base = make_test_settings(tmp_path, admin_email="secadmin@example.com")
+    settings = Settings(**{**base.__dict__, "cookie_secure": True})
+    agent = ProjectAgent(settings=settings, llm=FakeChatModel())
+    users = UserStore(settings.db_path, admin_email=settings.admin_email)
+    billing = BillingStore(settings)
+    app = create_app(
+        custom_agent=agent,
+        custom_settings=settings,
+        custom_user_store=users,
+        custom_billing_store=billing,
+    )
+
+    with TestClient(app) as client:
+        h = client.get("/api/health")
+        assert h.status_code == 200
+        assert "Content-Security-Policy" in h.headers
+        assert "Permissions-Policy" in h.headers
+        assert "Strict-Transport-Security" in h.headers
+
+        # 4. Signup + admin login + audit logs
+        assert client.post(
+            "/api/auth/signup",
+            json={"name": "Sec Admin", "email": "secadmin@example.com", "password": "Password123"},
+        ).status_code == 201
+        login_res = client.post(
+            "/api/auth/login",
+            json={"email": "secadmin@example.com", "password": "Password123"},
+        )
+        assert login_res.status_code == 200
+        old_token = login_res.json()["access_token"]
+        auth_h = {"Authorization": f"Bearer {old_token}"}
+        me = client.get("/api/auth/me", headers=auth_h).json()["user"]
+
+        # 5. Magic-byte upload validation rejects spoofed PDF / PNG
+        fake_pdf = client.post(
+            "/api/documents",
+            files={"file": ("evil.pdf", b"not a real pdf", "application/pdf")},
+            headers=auth_h,
+        )
+        assert fake_pdf.status_code == 400
+        assert "PDF header" in fake_pdf.json()["detail"]
+
+        fake_png = client.post(
+            "/api/documents",
+            files={"file": ("evil.png", b"not a real png", "image/png")},
+            headers=auth_h,
+        )
+        assert fake_png.status_code == 400
+        assert "PNG" in fake_png.json()["detail"]
+
+        # 6. Export my data works
+        exp = client.get("/api/auth/export-data", headers=auth_h)
+        assert exp.status_code == 200
+        assert exp.json()["user"]["email"] == "secadmin@example.com"
+
+        # 7. Admin action recorded in audit log
+        grant = client.post(
+            f"/api/admin/users/{me['user_id']}/plan",
+            json={"plan_id": "surya-core"},
+            headers=auth_h,
+        )
+        assert grant.status_code == 200
+        audit = client.get("/api/admin/audit", headers=auth_h)
+        assert audit.status_code == 200
+        assert any(row["action"] == "plan_grant" for row in audit.json()["logs"])
+
+        # 8. Log out all devices revokes previously issued tokens immediately
+        assert client.post("/api/auth/logout-all", headers=auth_h).status_code == 200
+        assert client.get("/api/auth/me", headers=auth_h).status_code == 401
+
+        # 9. Brute-force account lockout after 5 consecutive failed attempts (HTTP 423)
+        assert client.post(
+            "/api/auth/signup",
+            json={"name": "Victim", "email": "victim@example.com", "password": "Password123"},
+        ).status_code == 201
+        for _ in range(4):
+            assert client.post(
+                "/api/auth/login",
+                json={"email": "victim@example.com", "password": "WrongPassword!"},
+            ).status_code == 401
+        locked = client.post(
+            "/api/auth/login",
+            json={"email": "victim@example.com", "password": "WrongPassword!"},
+        )
+        assert locked.status_code == 423
+        still_locked = client.post(
+            "/api/auth/login",
+            json={"email": "victim@example.com", "password": "Password123"},
+        )
+        assert still_locked.status_code == 423
+
+    billing.close()
+    users.close()
+    agent.close()
+
+
+def test_new_13_features_end_to_end(tmp_path: Path) -> None:
+    from app.config import build_system_prompt
+    from app.email_service import send_payment_receipt_email
+
+    settings = make_test_settings(tmp_path)
+    agent = ProjectAgent(settings=settings, llm=FakeChatModel())
+    users = UserStore(settings.db_path)
+    app = create_app(custom_agent=agent, custom_settings=settings, custom_user_store=users)
+
+    # Multi-language system prompt instruction
+    hi_prompt = build_system_prompt(language="hi")
+    assert "Hindi" in hi_prompt
+
+    # Payment receipt email returns False cleanly when SMTP is not configured
+    assert send_payment_receipt_email(
+        settings=settings,
+        to_email="buyer@example.com",
+        plan_name="Surya Core",
+        amount_inr=499,
+        order_id="order_test_1",
+        payment_id="pay_test_1",
+    ) is False
+
+    with TestClient(app) as client:
+        # 1. PWA manifest & service worker
+        mf = client.get("/manifest.json")
+        assert mf.status_code == 200
+        assert mf.json()["name"] == "Surya AI"
+        sw = client.get("/sw.js")
+        assert sw.status_code == 200
+        assert "serviceWorker" in sw.text or "addEventListener" in sw.text
+
+        # Auth signup & login
+        assert client.post(
+            "/api/auth/signup",
+            json={"name": "Feat User", "email": "feat@example.com", "password": "Password123"},
+        ).status_code == 201
+        login = client.post(
+            "/api/auth/login",
+            json={"email": "feat@example.com", "password": "Password123"},
+        )
+        assert login.status_code == 200
+        auth_h = {"Authorization": f"Bearer {login.json()['access_token']}"}
+
+        # 2. Multi-format Canvas exports: PDF, DOCX, HTML
+        pdf_res = client.post(
+            "/api/canvas/export",
+            json={"title": "My Report", "content": "# Hello\n\nWorld **bold**.", "format": "pdf"},
+            headers=auth_h,
+        )
+        assert pdf_res.status_code == 201
+        pdf_id = pdf_res.json()["file"]["file_id"]
+        pdf_bytes = client.get(f"/api/files/{pdf_id}", headers=auth_h).content
+        assert pdf_bytes.startswith(b"%PDF")
+
+        docx_res = client.post(
+            "/api/canvas/export",
+            json={"title": "My Doc", "content": "# Heading\n\n- Bullet one", "format": "docx"},
+            headers=auth_h,
+        )
+        assert docx_res.status_code == 201
+        docx_id = docx_res.json()["file"]["file_id"]
+        docx_bytes = client.get(f"/api/files/{docx_id}", headers=auth_h).content
+        assert docx_bytes[:2] == b"PK"
+        with zipfile.ZipFile(io.BytesIO(docx_bytes), "r") as zf:
+            assert "word/document.xml" in zf.namelist()
+            doc_xml = zf.read("word/document.xml").decode("utf-8")
+            assert "My Doc" in doc_xml
+            assert "Bullet one" in doc_xml
+
+        html_res = client.post(
+            "/api/canvas/export",
+            json={"title": "My Page", "content": "# Welcome\n\nStandalone HTML.", "format": "html"},
+            headers=auth_h,
+        )
+        assert html_res.status_code == 201
+        html_id = html_res.json()["file"]["file_id"]
+        html_bytes = client.get(f"/api/files/{html_id}", headers=auth_h).content
+        assert b"<!doctype html>" in html_bytes.lower()
+        assert b"My Page" in html_bytes
+
+        # 3. Projects (Folders) + session assignment & filtering
+        p_create = client.post("/api/projects", json={"name": "Work Research"}, headers=auth_h)
+        assert p_create.status_code == 201
+        project_id = p_create.json()["project"]["project_id"]
+
+        p_list = client.get("/api/projects", headers=auth_h)
+        assert p_list.status_code == 200
+        assert any(p["project_id"] == project_id for p in p_list.json()["projects"])
+
+        chat_res = client.post(
+            "/api/chat",
+            json={"message": "Hello in Hindi", "language": "hi"},
+            headers=auth_h,
+        )
+        assert chat_res.status_code == 200
+        sid = chat_res.json()["session_id"]
+
+        assign = client.patch(
+            f"/api/sessions/{sid}/project",
+            json={"project_id": project_id},
+            headers=auth_h,
+        )
+        assert assign.status_code == 200
+
+        filtered = client.get(f"/api/sessions?project_id={project_id}", headers=auth_h)
+        assert filtered.status_code == 200
+        assert [s["session_id"] for s in filtered.json()["sessions"]] == [sid]
+
+        assert client.delete(f"/api/projects/{project_id}", headers=auth_h).status_code == 200
+
+        # 4. Reminders / Daily Study Goals CRUD
+        r_create = client.post(
+            "/api/reminders",
+            json={"title": "Revise SQL joins", "due_at": "20:00"},
+            headers=auth_h,
+        )
+        assert r_create.status_code == 201
+        rid = r_create.json()["reminder"]["reminder_id"]
+
+        r_list = client.get("/api/reminders", headers=auth_h)
+        assert r_list.status_code == 200
+        assert any(r["reminder_id"] == rid for r in r_list.json()["reminders"])
+
+        r_patch = client.patch(f"/api/reminders/{rid}", json={"done": True}, headers=auth_h)
+        assert r_patch.status_code == 200
+        assert r_patch.json()["done"] is True
+
+        assert client.delete(f"/api/reminders/{rid}", headers=auth_h).status_code == 200
+
+        # 5. Self-service Delete Account
+        del_res = client.delete("/api/auth/account", headers=auth_h)
+        assert del_res.status_code == 200
+        assert client.get("/api/auth/me", headers=auth_h).status_code == 401
+
+    users.close()
+    agent.close()
+
+
+def test_csrf_protection_and_totp_2fa(tmp_path: Path) -> None:
+    from app.totp import compute_totp
+
+    settings = make_test_settings(tmp_path)
+    agent = ProjectAgent(settings=settings, llm=FakeChatModel())
+    users = UserStore(settings.db_path)
+    app = create_app(custom_agent=agent, custom_settings=settings, custom_user_store=users)
+
+    with TestClient(app) as client:
+        assert client.post(
+            "/api/auth/signup",
+            json={"name": "TwoFA Admin", "email": "2fa@example.com", "password": "Password123"},
+        ).status_code == 201
+        login = client.post(
+            "/api/auth/login",
+            json={"email": "2fa@example.com", "password": "Password123"},
+        )
+        assert login.status_code == 200
+        csrf_token = login.json()["csrf_token"]
+        assert csrf_token
+
+        # 1. Cookie-authenticated mutation WITHOUT X-CSRF-Token is blocked with 403
+        blocked = client.post(
+            "/api/projects",
+            json={"name": "Evil CSRF Project"},
+            headers={"X-CSRF-Token": ""},
+        )
+        assert blocked.status_code == 403
+        assert "CSRF" in blocked.json()["detail"]
+
+        # 2. Cookie-authenticated mutation WITH matching X-CSRF-Token succeeds
+        csrf_h = {"X-CSRF-Token": csrf_token}
+        ok_proj = client.post("/api/projects", json={"name": "Safe Project"}, headers=csrf_h)
+        assert ok_proj.status_code == 201
+
+        # 3. 2FA setup -> enable with wrong code fails -> enable with valid code succeeds
+        setup = client.post("/api/auth/2fa/setup", headers=csrf_h)
+        assert setup.status_code == 200
+        secret = setup.json()["secret"]
+        assert setup.json()["otpauth_uri"].startswith("otpauth://totp/")
+
+        bad_en = client.post("/api/auth/2fa/enable", json={"code": "000000"}, headers=csrf_h)
+        assert bad_en.status_code == 400
+
+        valid_code = compute_totp(secret)
+        good_en = client.post("/api/auth/2fa/enable", json={"code": valid_code}, headers=csrf_h)
+        assert good_en.status_code == 200
+        assert client.get("/api/auth/2fa/status").json()["totp_enabled"] is True
+
+        # 4. Login without TOTP code returns 403 TOTP_REQUIRED; wrong code returns 401; valid succeeds
+        no_code = client.post(
+            "/api/auth/login",
+            json={"email": "2fa@example.com", "password": "Password123"},
+        )
+        assert no_code.status_code == 403
+        assert no_code.json()["code"] == "TOTP_REQUIRED"
+
+        wrong_code = client.post(
+            "/api/auth/login",
+            json={"email": "2fa@example.com", "password": "Password123", "totp_code": "000000"},
+        )
+        assert wrong_code.status_code == 401
+
+        ok_2fa = client.post(
+            "/api/auth/login",
+            json={"email": "2fa@example.com", "password": "Password123", "totp_code": compute_totp(secret)},
+        )
+        assert ok_2fa.status_code == 200
+        csrf_h2 = {"X-CSRF-Token": ok_2fa.json()["csrf_token"]}
+
+        # 5. Disable 2FA with account password works
+        dis = client.post("/api/auth/2fa/disable", json={"password": "Password123"}, headers=csrf_h2)
+        assert dis.status_code == 200
+        assert client.get("/api/auth/2fa/status").json()["totp_enabled"] is False
 
     users.close()
     agent.close()

@@ -29,6 +29,8 @@ class SessionStore:
             commit=True,
         )
         self.db.ensure_column("chat_sessions", "user_id", "TEXT NOT NULL DEFAULT ''")
+        self.db.ensure_column("chat_sessions", "is_pinned", "INTEGER NOT NULL DEFAULT 0")
+        self.db.ensure_column("chat_sessions", "project_id", "TEXT NOT NULL DEFAULT ''")
 
     def upsert_session(
         self,
@@ -66,25 +68,51 @@ class SessionStore:
         )
         return rc > 0
 
-    def list_sessions(self, user_id: str | None = None, query: str = "") -> list[dict]:
-        """Return sessions ordered by most recently updated, optionally filtered."""
+    def set_pinned(self, session_id: str, user_id: str, pinned: bool) -> bool:
+        """Pin or unpin a chat session owned by user_id."""
+        rc = self.db.execute(
+            "UPDATE chat_sessions SET is_pinned = ? WHERE session_id = ? AND user_id = ?",
+            (1 if pinned else 0, session_id, user_id),
+            commit=True,
+        )
+        return rc > 0
+
+    def set_project(self, session_id: str, user_id: str, project_id: str) -> bool:
+        """Assign or clear a chat folder/project for a session owned by user_id."""
+        rc = self.db.execute(
+            "UPDATE chat_sessions SET project_id = ? WHERE session_id = ? AND user_id = ?",
+            ((project_id or "").strip(), session_id, user_id),
+            commit=True,
+        )
+        return rc > 0
+
+    def list_sessions(self, user_id: str | None = None, query: str = "", project_id: str = "") -> list[dict]:
+        """Return sessions ordered with pinned chats first, then most recently updated."""
         q = query.strip()
+        pid = (project_id or "").strip()
         if user_id is None:
             return self.db.fetchall(
-                "SELECT session_id, user_id, title, topic, updated_at "
-                "FROM chat_sessions ORDER BY updated_at DESC"
+                "SELECT session_id, user_id, title, topic, is_pinned, project_id, updated_at "
+                "FROM chat_sessions ORDER BY is_pinned DESC, updated_at DESC"
+            )
+        if pid:
+            return self.db.fetchall(
+                "SELECT session_id, user_id, title, topic, is_pinned, project_id, updated_at "
+                "FROM chat_sessions WHERE user_id = ? AND project_id = ? "
+                "ORDER BY is_pinned DESC, updated_at DESC",
+                (user_id, pid),
             )
         if q:
             like = f"%{q}%"
             return self.db.fetchall(
-                "SELECT session_id, user_id, title, topic, updated_at "
+                "SELECT session_id, user_id, title, topic, is_pinned, project_id, updated_at "
                 "FROM chat_sessions WHERE user_id = ? AND (LOWER(title) LIKE LOWER(?) OR LOWER(topic) LIKE LOWER(?)) "
-                "ORDER BY updated_at DESC",
+                "ORDER BY is_pinned DESC, updated_at DESC",
                 (user_id, like, like),
             )
         return self.db.fetchall(
-            "SELECT session_id, user_id, title, topic, updated_at "
-            "FROM chat_sessions WHERE user_id = ? ORDER BY updated_at DESC",
+            "SELECT session_id, user_id, title, topic, is_pinned, project_id, updated_at "
+            "FROM chat_sessions WHERE user_id = ? ORDER BY is_pinned DESC, updated_at DESC",
             (user_id,),
         )
 
@@ -92,12 +120,12 @@ class SessionStore:
         """Return a single session metadata row (enforcing user_id ownership if given)."""
         if user_id is None:
             return self.db.fetchone(
-                "SELECT session_id, user_id, title, topic, updated_at "
+                "SELECT session_id, user_id, title, topic, is_pinned, project_id, updated_at "
                 "FROM chat_sessions WHERE session_id = ?",
                 (session_id,),
             )
         return self.db.fetchone(
-            "SELECT session_id, user_id, title, topic, updated_at "
+            "SELECT session_id, user_id, title, topic, is_pinned, project_id, updated_at "
             "FROM chat_sessions WHERE session_id = ? AND user_id = ?",
             (session_id, user_id),
         )
@@ -245,11 +273,13 @@ class UsageStore:
                 prompt_tokens INTEGER NOT NULL DEFAULT 0,
                 completion_tokens INTEGER NOT NULL DEFAULT 0,
                 total_tokens INTEGER NOT NULL DEFAULT 0,
+                mode TEXT NOT NULL DEFAULT 'chat',
                 created_at TEXT NOT NULL
             )
             """,
             commit=True,
         )
+        self.db.ensure_column("usage_logs", "mode", "TEXT NOT NULL DEFAULT 'chat'")
 
     def log_usage(
         self,
@@ -258,16 +288,31 @@ class UsageStore:
         prompt_tokens: int,
         completion_tokens: int,
         total_tokens: int,
+        mode: str = "chat",
     ) -> None:
         now = datetime.now(timezone.utc).isoformat()
+        clean_mode = (mode or "chat").strip().lower() or "chat"
         self.db.execute(
             """
-            INSERT INTO usage_logs (user_id, session_id, prompt_tokens, completion_tokens, total_tokens, created_at)
-            VALUES (?, ?, ?, ?, ?, ?)
+            INSERT INTO usage_logs (user_id, session_id, prompt_tokens, completion_tokens, total_tokens, mode, created_at)
+            VALUES (?, ?, ?, ?, ?, ?, ?)
             """,
-            (user_id, session_id, prompt_tokens, completion_tokens, total_tokens, now),
+            (user_id, session_id, prompt_tokens, completion_tokens, total_tokens, clean_mode, now),
             commit=True,
         )
+
+    def get_daily_counts(self) -> dict[str, int]:
+        rows = self.db.fetchall("SELECT created_at FROM usage_logs")
+        counts: dict[str, int] = {}
+        for r in rows:
+            day = str(r.get("created_at", ""))[:10]
+            if len(day) == 10:
+                counts[day] = counts.get(day, 0) + 1
+        return counts
+
+    def get_mode_breakdown(self) -> dict[str, int]:
+        rows = self.db.fetchall("SELECT mode, COUNT(*) AS cnt FROM usage_logs GROUP BY mode")
+        return {str(r.get("mode") or "chat"): int(r["cnt"]) for r in rows}
 
     def get_user_summary(self, user_id: str) -> dict[str, int]:
         row = self.db.fetchone(
@@ -356,6 +401,234 @@ class ShareStore:
         rc = self.db.execute(
             "DELETE FROM shared_chats WHERE session_id = ? AND user_id = ?",
             (session_id, user_id),
+            commit=True,
+        )
+        return rc > 0
+
+    def close(self) -> None:
+        self.db.close()
+
+
+class GemStore:
+    """Stores custom user-created Surya AI Agents (Gems) with reusable instructions and default modes."""
+
+    def __init__(self, db_path: Path, database_url: str = "") -> None:
+        self.db = Database(db_path=db_path, database_url=database_url)
+        self._init_schema()
+
+    def _init_schema(self) -> None:
+        self.db.execute(
+            """
+            CREATE TABLE IF NOT EXISTS user_gems (
+                gem_id TEXT PRIMARY KEY,
+                user_id TEXT NOT NULL,
+                name TEXT NOT NULL,
+                description TEXT NOT NULL DEFAULT '',
+                instructions TEXT NOT NULL,
+                default_mode TEXT NOT NULL DEFAULT 'chat',
+                created_at TEXT NOT NULL
+            )
+            """,
+            commit=True,
+        )
+
+    def create_gem(
+        self,
+        user_id: str,
+        name: str,
+        instructions: str,
+        description: str = "",
+        default_mode: str = "chat",
+    ) -> dict:
+        clean_name = (name or "").strip()[:80]
+        clean_instr = (instructions or "").strip()[:8000]
+        if len(clean_name) < 2:
+            raise ValueError("Agent name must be at least 2 characters.")
+        if len(clean_instr) < 2:
+            raise ValueError("Instructions must be at least 2 characters.")
+        clean_mode = (default_mode or "chat").strip().lower()
+        if clean_mode not in {"chat", "image", "deep_research", "pdf", "learning"}:
+            clean_mode = "chat"
+        gem_id = uuid4().hex[:12]
+        now = datetime.now(timezone.utc).isoformat()
+        clean_desc = (description or "").strip()[:300]
+        self.db.execute(
+            """
+            INSERT INTO user_gems (gem_id, user_id, name, description, instructions, default_mode, created_at)
+            VALUES (?, ?, ?, ?, ?, ?, ?)
+            """,
+            (gem_id, user_id, clean_name, clean_desc, clean_instr, clean_mode, now),
+            commit=True,
+        )
+        return {
+            "gem_id": gem_id,
+            "user_id": user_id,
+            "name": clean_name,
+            "description": clean_desc,
+            "instructions": clean_instr,
+            "default_mode": clean_mode,
+            "created_at": now,
+        }
+
+    def list_gems(self, user_id: str) -> list[dict]:
+        return self.db.fetchall(
+            "SELECT gem_id, name, description, instructions, default_mode, created_at "
+            "FROM user_gems WHERE user_id = ? ORDER BY created_at DESC",
+            (user_id,),
+        )
+
+    def get_gem(self, user_id: str, gem_id: str) -> dict | None:
+        return self.db.fetchone(
+            "SELECT gem_id, name, description, instructions, default_mode, created_at "
+            "FROM user_gems WHERE user_id = ? AND gem_id = ?",
+            (user_id, gem_id),
+        )
+
+    def delete_gem(self, user_id: str, gem_id: str) -> bool:
+        rc = self.db.execute(
+            "DELETE FROM user_gems WHERE user_id = ? AND gem_id = ?",
+            (user_id, gem_id),
+            commit=True,
+        )
+        return rc > 0
+
+    def close(self) -> None:
+        self.db.close()
+
+
+class ProjectStore:
+    """Stores user-created chat folders / workspaces (Projects) with optional shared instructions."""
+
+    def __init__(self, db_path: Path, database_url: str = "") -> None:
+        self.db = Database(db_path=db_path, database_url=database_url)
+        self._init_schema()
+
+    def _init_schema(self) -> None:
+        self.db.execute(
+            """
+            CREATE TABLE IF NOT EXISTS user_projects (
+                project_id TEXT PRIMARY KEY,
+                user_id TEXT NOT NULL,
+                name TEXT NOT NULL,
+                description TEXT NOT NULL DEFAULT '',
+                created_at TEXT NOT NULL
+            )
+            """,
+            commit=True,
+        )
+
+    def create_project(self, user_id: str, name: str, description: str = "") -> dict:
+        clean_name = (name or "").strip()[:60]
+        if len(clean_name) < 2:
+            raise ValueError("Project name must be at least 2 characters.")
+        project_id = uuid4().hex[:12]
+        now = datetime.now(timezone.utc).isoformat()
+        clean_desc = (description or "").strip()[:200]
+        self.db.execute(
+            "INSERT INTO user_projects (project_id, user_id, name, description, created_at) "
+            "VALUES (?, ?, ?, ?, ?)",
+            (project_id, user_id, clean_name, clean_desc, now),
+            commit=True,
+        )
+        return {
+            "project_id": project_id,
+            "user_id": user_id,
+            "name": clean_name,
+            "description": clean_desc,
+            "created_at": now,
+        }
+
+    def list_projects(self, user_id: str) -> list[dict]:
+        return self.db.fetchall(
+            "SELECT project_id, name, description, created_at FROM user_projects "
+            "WHERE user_id = ? ORDER BY created_at DESC",
+            (user_id,),
+        )
+
+    def delete_project(self, user_id: str, project_id: str) -> bool:
+        if self.db.table_exists("chat_sessions"):
+            self.db.execute(
+                "UPDATE chat_sessions SET project_id = '' WHERE user_id = ? AND project_id = ?",
+                (user_id, project_id),
+                commit=True,
+            )
+        rc = self.db.execute(
+            "DELETE FROM user_projects WHERE user_id = ? AND project_id = ?",
+            (user_id, project_id),
+            commit=True,
+        )
+        return rc > 0
+
+    def close(self) -> None:
+        self.db.close()
+
+
+class ReminderStore:
+    """Stores per-user reminders and daily study goals."""
+
+    def __init__(self, db_path: Path, database_url: str = "") -> None:
+        self.db = Database(db_path=db_path, database_url=database_url)
+        self._init_schema()
+
+    def _init_schema(self) -> None:
+        self.db.execute(
+            """
+            CREATE TABLE IF NOT EXISTS user_reminders (
+                reminder_id TEXT PRIMARY KEY,
+                user_id TEXT NOT NULL,
+                title TEXT NOT NULL,
+                due_at TEXT NOT NULL DEFAULT '',
+                done INTEGER NOT NULL DEFAULT 0,
+                created_at TEXT NOT NULL
+            )
+            """,
+            commit=True,
+        )
+
+    def create_reminder(self, user_id: str, title: str, due_at: str = "") -> dict:
+        clean_title = (title or "").strip()[:160]
+        if len(clean_title) < 2:
+            raise ValueError("Reminder title must be at least 2 characters.")
+        rid = uuid4().hex[:12]
+        now = datetime.now(timezone.utc).isoformat()
+        clean_due = (due_at or "").strip()[:40]
+        self.db.execute(
+            "INSERT INTO user_reminders (reminder_id, user_id, title, due_at, done, created_at) "
+            "VALUES (?, ?, ?, ?, 0, ?)",
+            (rid, user_id, clean_title, clean_due, now),
+            commit=True,
+        )
+        return {
+            "reminder_id": rid,
+            "user_id": user_id,
+            "title": clean_title,
+            "due_at": clean_due,
+            "done": False,
+            "created_at": now,
+        }
+
+    def list_reminders(self, user_id: str) -> list[dict]:
+        rows = self.db.fetchall(
+            "SELECT reminder_id, title, due_at, done, created_at FROM user_reminders "
+            "WHERE user_id = ? ORDER BY done ASC, created_at DESC",
+            (user_id,),
+        )
+        for r in rows:
+            r["done"] = bool(r.get("done", 0))
+        return rows
+
+    def set_done(self, user_id: str, reminder_id: str, done: bool) -> bool:
+        rc = self.db.execute(
+            "UPDATE user_reminders SET done = ? WHERE user_id = ? AND reminder_id = ?",
+            (1 if done else 0, user_id, reminder_id),
+            commit=True,
+        )
+        return rc > 0
+
+    def delete_reminder(self, user_id: str, reminder_id: str) -> bool:
+        rc = self.db.execute(
+            "DELETE FROM user_reminders WHERE user_id = ? AND reminder_id = ?",
+            (user_id, reminder_id),
             commit=True,
         )
         return rc > 0

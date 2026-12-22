@@ -13,6 +13,7 @@ class SuryaModelSpec:
     price_paise: int
     duration_days: int
     monthly_message_limit: int
+    daily_image_limit: int
     max_context_messages: int
     allow_tools: bool
     allow_vision: bool
@@ -29,6 +30,7 @@ SURYA_MODELS: dict[str, SuryaModelSpec] = {
         price_paise=0,
         duration_days=0,
         monthly_message_limit=15,
+        daily_image_limit=20,
         max_context_messages=12,
         allow_tools=True,
         allow_vision=False,
@@ -43,6 +45,7 @@ SURYA_MODELS: dict[str, SuryaModelSpec] = {
         price_paise=29900,
         duration_days=30,
         monthly_message_limit=500,
+        daily_image_limit=40,
         max_context_messages=30,
         allow_tools=True,
         allow_vision=True,
@@ -57,6 +60,7 @@ SURYA_MODELS: dict[str, SuryaModelSpec] = {
         price_paise=79900,
         duration_days=30,
         monthly_message_limit=5000,
+        daily_image_limit=100,
         max_context_messages=60,
         allow_tools=True,
         allow_vision=True,

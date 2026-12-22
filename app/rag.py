@@ -20,7 +20,27 @@ except ImportError:
 from app.db import Database
 
 _WORD_RE = re.compile(r"[a-zA-Z0-9_]{2,}")
-ALLOWED_DOC_EXTENSIONS = {".pdf", ".docx", ".xlsx", ".txt", ".md", ".py", ".json", ".csv", ".log"}
+ALLOWED_DOC_EXTENSIONS = {
+    ".pdf",
+    ".docx",
+    ".xlsx",
+    ".txt",
+    ".md",
+    ".py",
+    ".json",
+    ".csv",
+    ".log",
+    ".png",
+    ".jpg",
+    ".jpeg",
+    ".webp",
+}
+_IMAGE_DOC_MIMES = {
+    ".png": "image/png",
+    ".jpg": "image/jpeg",
+    ".jpeg": "image/jpeg",
+    ".webp": "image/webp",
+}
 MAX_DOC_BYTES = 10 * 1024 * 1024  # 10 MB
 EMBED_DIM = 128
 
@@ -109,8 +129,70 @@ def _decode_text_bytes(raw_bytes: bytes) -> str:
     return raw_bytes.decode("utf-8-sig", errors="replace")
 
 
-def extract_document_text(filename: str, raw_bytes: bytes) -> str:
-    """Extract readable plain text from uploaded PDF, DOCX, XLSX, or text documents."""
+def _ocr_image_bytes(
+    raw_bytes: bytes,
+    mime_type: str,
+    api_key: str,
+    model: str = "gemini-3.5-flash-lite",
+) -> str:
+    """Extract readable text from an image or scanned PDF page using Gemini multimodal vision."""
+    if not api_key:
+        raise ValueError(
+            "OCR requires GOOGLE_API_KEY to be configured so scanned PDFs and photos can be read."
+        )
+    from google import genai
+    from google.genai import types
+
+    client = genai.Client(api_key=api_key)
+    prompt = (
+        "Transcribe ALL readable text from this image accurately, preserving headings, tables, "
+        "numbers, and bullet lists as clean plain text. Return only the extracted text."
+    )
+    last_exc: Exception | None = None
+    for mname in (model, "gemini-3.1-flash-lite", "gemini-3.8-flash", "gemini-2.5-flash"):
+        try:
+            resp = client.models.generate_content(
+                model=mname,
+                contents=[prompt, types.Part.from_bytes(data=raw_bytes, mime_type=mime_type)],
+            )
+            txt = (getattr(resp, "text", None) or "").strip()
+            if txt:
+                return txt
+        except Exception as exc:
+            last_exc = exc
+            continue
+    if last_exc is not None:
+        raise ValueError(f"OCR failed: {last_exc}") from last_exc
+    return ""
+
+
+def _ocr_scanned_pdf(reader: PdfReader, api_key: str, max_pages: int = 5) -> str:
+    if not api_key:
+        return ""
+    extracted_pages: list[str] = []
+    for p_idx, page in enumerate(reader.pages[:max_pages]):
+        images = getattr(page, "images", None) or []
+        for img_file in images[:2]:
+            data = getattr(img_file, "data", None)
+            if not data:
+                continue
+            name = str(getattr(img_file, "name", "")).lower()
+            mime = "image/png" if name.endswith(".png") else "image/jpeg"
+            try:
+                page_text = _ocr_image_bytes(bytes(data), mime, api_key=api_key)
+                if page_text:
+                    extracted_pages.append(f"[Page {p_idx + 1} OCR]\n{page_text}")
+            except Exception:
+                continue
+    return "\n\n".join(extracted_pages)
+
+
+def extract_document_text(
+    filename: str,
+    raw_bytes: bytes,
+    api_key: str = "",
+) -> str:
+    """Extract readable plain text from uploaded PDF (with OCR fallback), DOCX, XLSX, images, or text documents."""
     ext = Path(filename).suffix.lower()
     if ext == ".doc":
         raise ValueError(
@@ -125,13 +207,34 @@ def extract_document_text(filename: str, raw_bytes: bytes) -> str:
     if len(raw_bytes) > MAX_DOC_BYTES:
         raise ValueError("File exceeds maximum size of 10 MB.")
 
-    if ext == ".pdf":
+    # Verify magic bytes so spoofed extensions cannot bypass document parsing.
+    if ext == ".pdf" and not raw_bytes.lstrip()[:5].startswith(b"%PDF-"):
+        raise ValueError("Invalid PDF file: missing PDF header signature.")
+    if ext in {".docx", ".xlsx"} and not raw_bytes.startswith((b"PK\x03\x04", b"PK\x05\x06", b"PK\x07\x08")):
+        msg = (
+            "Invalid or corrupted .docx file. If this is an old binary .doc file, please save it as .docx or .pdf."
+            if ext == ".docx"
+            else "Invalid or corrupted .xlsx file: missing ZIP/OOXML signature."
+        )
+        raise ValueError(msg)
+    if ext == ".png" and not raw_bytes.startswith(b"\x89PNG\r\n\x1a\n"):
+        raise ValueError("Invalid PNG image file signature.")
+    if ext in {".jpg", ".jpeg"} and not raw_bytes.startswith(b"\xff\xd8\xff"):
+        raise ValueError("Invalid JPEG image file signature.")
+    if ext == ".webp" and not (raw_bytes.startswith(b"RIFF") and raw_bytes[8:12] == b"WEBP"):
+        raise ValueError("Invalid WebP image file signature.")
+
+    if ext in _IMAGE_DOC_MIMES:
+        text = _ocr_image_bytes(raw_bytes, _IMAGE_DOC_MIMES[ext], api_key=api_key)
+    elif ext == ".pdf":
         try:
             reader = PdfReader(io.BytesIO(raw_bytes))
             if reader.is_encrypted:
                 raise ValueError("This PDF is password-protected/encrypted and cannot be scanned.")
             pages = [(page.extract_text() or "").strip() for page in reader.pages]
             text = "\n\n".join(p for p in pages if p)
+            if not text.strip() and api_key:
+                text = _ocr_scanned_pdf(reader, api_key=api_key)
         except ValueError:
             raise
         except Exception as exc:
@@ -258,10 +361,16 @@ class DocumentStore:
                 commit=True,
             )
 
-    def add_document(self, user_id: str, filename: str, raw_bytes: bytes) -> dict:
-        """Extract, chunk, embed, and index an uploaded file for `user_id`."""
+    def add_document(
+        self,
+        user_id: str,
+        filename: str,
+        raw_bytes: bytes,
+        api_key: str = "",
+    ) -> dict:
+        """Extract, chunk, embed, and index an uploaded file (or scanned image via OCR) for `user_id`."""
         safe_name = Path(filename).name
-        text = extract_document_text(safe_name, raw_bytes)
+        text = extract_document_text(safe_name, raw_bytes, api_key=api_key)
         chunks = chunk_text(text)
 
         doc_id = uuid4().hex[:12]

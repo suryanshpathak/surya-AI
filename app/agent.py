@@ -25,8 +25,11 @@ from app.config import Settings, build_system_prompt
 from app.db import create_checkpointer
 from app.memory import (
     FeedbackStore,
+    GemStore,
     MemoryStore,
     NoteStore,
+    ProjectStore,
+    ReminderStore,
     SessionStore,
     ShareStore,
     UsageStore,
@@ -138,6 +141,29 @@ def _extract_usage(msg: BaseMessage | None) -> dict[str, int]:
     }
 
 
+def _make_smart_title(message: str, topic: str = "") -> str:
+    """Create a clean, readable session title without extra API latency."""
+    if topic.strip():
+        return topic.strip()[:56]
+    line = (message or "").strip().splitlines()[0].strip() if (message or "").strip() else ""
+    if not line:
+        return "New Chat"
+    cleaned = re.sub(
+        r"^(?:hey\s+surya|hi\s+surya|please|can\s+you\s+please|can\s+you|could\s+you\s+please|"
+        r"could\s+you|help\s+me\s+to|help\s+me|i\s+want\s+you\s+to|i\s+need\s+you\s+to|tell\s+me\s+about|"
+        r"give\s+me|write\s+me)\s+",
+        "",
+        line,
+        flags=re.IGNORECASE,
+    ).strip(" ?!.,:-")
+    if not cleaned:
+        cleaned = line.strip(" ?!.,:-")
+    title = cleaned[:52].rstrip()
+    if len(cleaned) > 52 and " " in title:
+        title = title.rsplit(" ", 1)[0]
+    return (title[:1].upper() + title[1:]) if title else "New Chat"
+
+
 def _is_retryable_llm_error(exc: Exception) -> bool:
     """Return True for transient overload/rate-limit/model-unavailable API errors."""
     msg = str(exc).lower()
@@ -179,6 +205,9 @@ class ProjectAgent:
         self._turn_files: dict[str, list[dict]] = {}
         self.shares = ShareStore(settings.db_path, database_url=db_url)
         self.feedback = FeedbackStore(settings.db_path, database_url=db_url)
+        self.gems = GemStore(settings.db_path, database_url=db_url)
+        self.projects = ProjectStore(settings.db_path, database_url=db_url)
+        self.reminders = ReminderStore(settings.db_path, database_url=db_url)
         self._checkpointer, self._ckpt_conn = create_checkpointer(settings.db_path, database_url=db_url)
 
         self._llms_with_tools: dict[str, Any] = {}
@@ -283,13 +312,16 @@ class ProjectAgent:
             return {"messages": [reply]}
 
         def call_tools(state: AgentState, config: RunnableConfig) -> dict:
-            run_id = (config or {}).get("configurable", {}).get("turn_run_id", "")
+            cfg = (config or {}).get("configurable", {})
+            run_id = cfg.get("turn_run_id", "")
+            img_limit = cfg.get("daily_image_limit")
             sink = self._turn_files.get(run_id)
             input_imgs = _extract_latest_images(list(state.get("messages", [])))
             with self._tool_context(
                 state.get("user_id", ""),
                 generated_sink=sink,
                 input_images=input_imgs,
+                daily_image_limit=img_limit,
             ):
                 return tool_node.invoke(state)
 
@@ -307,6 +339,7 @@ class ProjectAgent:
         user_id: str,
         generated_sink: list[dict] | None = None,
         input_images: list[dict[str, str]] | None = None,
+        daily_image_limit: int | None = None,
     ) -> Iterator[None]:
         t_uid = active_user_id.set(user_id or "shared")
         t_doc = active_doc_store.set(self.documents)
@@ -316,7 +349,9 @@ class ProjectAgent:
         t_sink = active_generated_files.set(generated_sink)
         t_key = active_api_key.set(self.settings.google_api_key)
         t_img_model = active_image_model.set(self.settings.image_model)
-        t_img_limit = active_daily_image_limit.set(self.settings.daily_image_limit)
+        t_img_limit = active_daily_image_limit.set(
+            int(daily_image_limit) if daily_image_limit else self.settings.daily_image_limit
+        )
         t_cf_acc = active_cf_account_id.set(self.settings.cf_account_id)
         t_cf_tok = active_cf_api_token.set(self.settings.cf_api_token)
         t_cf_mod = active_cf_image_model.set(self.settings.cf_image_model)
@@ -367,17 +402,26 @@ class ProjectAgent:
         model_id: str = DEFAULT_MODEL_ID,
         persona: str = "default",
         mode: str = "chat",
+        gem_id: str = "",
+        language: str = "en",
     ) -> dict[str, Any]:
         spec = get_model_spec(model_id)
         memories = [m["fact"] for m in self.memories.list_memories(user_id)] if user_id else []
         documents = self.documents.list_documents(user_id) if user_id else []
+        gem = self.gems.get_gem(user_id, gem_id) if (user_id and gem_id) else None
+        effective_mode = mode
+        if gem and (not mode or mode == "chat") and gem.get("default_mode"):
+            effective_mode = gem["default_mode"]
         system_prompt = build_system_prompt(
             topic=topic,
             memories=memories,
             documents=documents,
             model_name=spec.display_name,
             persona=persona,
-            mode=mode,
+            mode=effective_mode,
+            gem_name=gem["name"] if gem else "",
+            gem_instructions=gem["instructions"] if gem else "",
+            language=language,
         )
         return {
             "messages": [_build_human_message(message, images)],
@@ -396,6 +440,9 @@ class ProjectAgent:
         model_id: str = DEFAULT_MODEL_ID,
         persona: str = "default",
         mode: str = "chat",
+        gem_id: str = "",
+        daily_image_limit: int | None = None,
+        language: str = "en",
     ) -> str:
         """Send a user message in a persisted session and return the assistant reply."""
         clean_topic = topic.strip()
@@ -407,6 +454,8 @@ class ProjectAgent:
             model_id=model_id,
             persona=persona,
             mode=mode,
+            gem_id=gem_id,
+            language=language,
         )
 
         run_id = uuid4().hex
@@ -415,12 +464,18 @@ class ProjectAgent:
         try:
             result = self._graph.invoke(
                 payload,
-                config={"configurable": {"thread_id": session_id, "turn_run_id": run_id}},
+                config={
+                    "configurable": {
+                        "thread_id": session_id,
+                        "turn_run_id": run_id,
+                        "daily_image_limit": daily_image_limit,
+                    }
+                },
             )
         finally:
             self._turn_files.pop(run_id, None)
 
-        title = clean_topic or message.strip().splitlines()[0][:50] or "New Chat"
+        title = _make_smart_title(message, clean_topic)
         self.sessions.upsert_session(
             session_id=session_id,
             title=title,
@@ -431,7 +486,7 @@ class ProjectAgent:
         reply_msg = result["messages"][-1]
         usage = _extract_usage(reply_msg)
         if user_id:
-            self.usage.log_usage(user_id=user_id, session_id=session_id, **usage)
+            self.usage.log_usage(user_id=user_id, session_id=session_id, mode=mode, **usage)
         return self._append_missing_file_links(extract_text(reply_msg.content), generated)
 
     def stream_chat(
@@ -444,6 +499,9 @@ class ProjectAgent:
         model_id: str = DEFAULT_MODEL_ID,
         persona: str = "default",
         mode: str = "chat",
+        gem_id: str = "",
+        daily_image_limit: int | None = None,
+        language: str = "en",
     ) -> Iterator[dict[str, Any]]:
         """Stream tool status updates and token deltas from the LangGraph agent."""
         clean_topic = topic.strip()
@@ -455,6 +513,8 @@ class ProjectAgent:
             model_id=model_id,
             persona=persona,
             mode=mode,
+            gem_id=gem_id,
+            language=language,
         )
 
         accumulated: list[str] = []
@@ -467,7 +527,13 @@ class ProjectAgent:
         try:
             for chunk, metadata in self._graph.stream(
                 payload,
-                config={"configurable": {"thread_id": session_id, "turn_run_id": run_id}},
+                config={
+                    "configurable": {
+                        "thread_id": session_id,
+                        "turn_run_id": run_id,
+                        "daily_image_limit": daily_image_limit,
+                    }
+                },
                 stream_mode="messages",
             ):
                 node = metadata.get("langgraph_node") if isinstance(metadata, dict) else ""
@@ -503,7 +569,7 @@ class ProjectAgent:
                 full_reply = history[-1]["content"]
         full_reply = self._append_missing_file_links(full_reply, generated)
 
-        title = clean_topic or message.strip().splitlines()[0][:50] or "New Chat"
+        title = _make_smart_title(message, clean_topic)
         self.sessions.upsert_session(
             session_id=session_id,
             title=title,
@@ -511,7 +577,7 @@ class ProjectAgent:
             user_id=user_id,
         )
         if user_id:
-            self.usage.log_usage(user_id=user_id, session_id=session_id, **usage_totals)
+            self.usage.log_usage(user_id=user_id, session_id=session_id, mode=mode, **usage_totals)
 
         yield {
             "type": "done",
@@ -595,4 +661,7 @@ class ProjectAgent:
         self.usage.close()
         self.shares.close()
         self.feedback.close()
+        self.gems.close()
+        self.projects.close()
+        self.reminders.close()
         self._ckpt_conn.close()

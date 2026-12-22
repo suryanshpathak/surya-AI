@@ -4,6 +4,7 @@ import queue
 import secrets
 import threading
 from contextlib import asynccontextmanager
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from urllib.parse import urlencode
 from uuid import uuid4
@@ -22,21 +23,38 @@ from pydantic import BaseModel, Field
 
 from app.agent import ProjectAgent
 from app.auth import (
+    AccountLockedError,
     DuplicateEmailError,
     EmailNotVerifiedError,
+    TotpRequiredError,
     UserStore,
     create_access_token,
     verify_access_token,
 )
 from app.billing import BillingStore, RazorpayNotConfiguredError, UpgradeRequiredError
-from app.config import AI_NAME, PERSONAS, SURYA_MODES, Settings, load_settings
-from app.email_service import send_password_reset_email, send_verification_email
+from app.config import AI_NAME, PERSONAS, SURYA_LANGUAGES, SURYA_MODES, Settings, load_settings
+from app.email_service import (
+    send_password_reset_email,
+    send_payment_receipt_email,
+    send_verification_email,
+)
+from app.generators import build_docx_bytes, build_html_bytes, build_pdf_bytes
 from app.memory import create_sqlite_backup, export_json_backup
 from app.models import DEFAULT_MODEL_ID, SURYA_MODELS, plan_allows_model
 from app.ratelimit import SlidingWindowLimiter
 
 STATIC_DIR = Path(__file__).resolve().parent / "static"
 SESSION_COOKIE_NAME = "surya_session"
+CSRF_COOKIE_NAME = "surya_csrf"
+CSRF_EXEMPT_PATHS = {
+    "/api/auth/login",
+    "/api/auth/signup",
+    "/api/auth/forgot-password",
+    "/api/auth/reset-password",
+    "/api/auth/verify-email",
+    "/api/auth/resend-verification",
+    "/api/billing/webhook",
+}
 ALLOWED_IMAGE_MIMES = {"image/png", "image/jpeg", "image/webp", "image/gif"}
 
 
@@ -49,6 +67,16 @@ class SignUpRequest(BaseModel):
 class LoginRequest(BaseModel):
     email: str = Field(..., min_length=5, max_length=120)
     password: str = Field(..., min_length=1, max_length=128)
+    totp_code: str = Field(default="", max_length=16)
+
+
+class EnableTotpRequest(BaseModel):
+    code: str = Field(..., min_length=6, max_length=12)
+
+
+class DisableTotpRequest(BaseModel):
+    password: str = Field(default="", max_length=128)
+    code: str = Field(default="", max_length=12)
 
 
 class ForgotPasswordRequest(BaseModel):
@@ -72,8 +100,54 @@ class ChatRequest(BaseModel):
     model_id: str = Field(default=DEFAULT_MODEL_ID, description="Selected Surya AI model ID.")
     persona: str = Field(default="default", description="Optional response persona.")
     mode: str = Field(default="chat", description="Optional specialized mode (chat, image, deep_research, pdf, learning).")
+    gem_id: str = Field(default="", description="Optional custom Surya Agent (Gem) ID.")
+    language: str = Field(default="en", description="Preferred reply language code.")
     images: list[ImageInput] | None = Field(default=None, description="Optional base64 images.")
     rewind_last: bool = Field(default=False, description="Rewind last turn before sending.")
+
+
+class PinSessionRequest(BaseModel):
+    pinned: bool
+
+
+class AssignProjectRequest(BaseModel):
+    project_id: str = Field(default="", max_length=40)
+
+
+class CreateProjectRequest(BaseModel):
+    name: str = Field(..., min_length=2, max_length=60)
+    description: str = Field(default="", max_length=200)
+
+
+class CreateReminderRequest(BaseModel):
+    title: str = Field(..., min_length=2, max_length=160)
+    due_at: str = Field(default="", max_length=40)
+
+
+class UpdateReminderRequest(BaseModel):
+    done: bool
+
+
+class CanvasExportRequest(BaseModel):
+    title: str = Field(default="Surya AI Document", max_length=140)
+    subtitle: str = Field(default="", max_length=200)
+    filename: str = Field(default="surya_canvas", max_length=100)
+    format: str = Field(default="pdf", max_length=10)
+    content: str = Field(..., min_length=1, max_length=120_000)
+
+
+class CanvasExportPdfRequest(BaseModel):
+    title: str = Field(default="Surya AI Document", max_length=140)
+    subtitle: str = Field(default="", max_length=200)
+    filename: str = Field(default="surya_canvas.pdf", max_length=100)
+    content: str = Field(..., min_length=1, max_length=120_000)
+
+
+class CreateGemRequest(BaseModel):
+    name: str = Field(..., min_length=1, max_length=80)
+    description: str = Field(default="", max_length=300)
+    instructions: str = Field(..., min_length=1, max_length=8000)
+    default_mode: str = Field(default="chat", max_length=30)
 
 
 class RenameSessionRequest(BaseModel):
@@ -191,6 +265,9 @@ def create_app(
     """Create the Surya AI FastAPI application with auth, admin, Razorpay, RAG, and streaming."""
     settings = custom_settings or load_settings()
     login_limiter = SlidingWindowLimiter(max_requests=15, window_seconds=60)
+    signup_limiter = SlidingWindowLimiter(max_requests=10, window_seconds=60)
+    auth_action_limiter = SlidingWindowLimiter(max_requests=10, window_seconds=60)
+    upload_limiter = SlidingWindowLimiter(max_requests=20, window_seconds=60)
     chat_limiter = SlidingWindowLimiter(max_requests=40, window_seconds=60)
 
     @asynccontextmanager
@@ -240,10 +317,51 @@ def create_app(
 
     @app.middleware("http")
     async def add_security_headers(request: Request, call_next):
+        # Double-submit cookie CSRF check for cookie-authenticated mutations
+        if (
+            request.method in {"POST", "PUT", "PATCH", "DELETE"}
+            and request.url.path not in CSRF_EXEMPT_PATHS
+            and not request.headers.get("authorization", "").lower().startswith("bearer ")
+            and SESSION_COOKIE_NAME in request.cookies
+        ):
+            csrf_cookie = request.cookies.get(CSRF_COOKIE_NAME, "")
+            csrf_header = request.headers.get("x-csrf-token", "")
+            if csrf_cookie and (not csrf_header or not secrets.compare_digest(csrf_cookie, csrf_header)):
+                return JSONResponse(
+                    status_code=status.HTTP_403_FORBIDDEN,
+                    content={"detail": "CSRF token missing or invalid. Please refresh the page."},
+                )
+
         response = await call_next(request)
+        if request.url.path == "/" and CSRF_COOKIE_NAME not in request.cookies:
+            response.set_cookie(
+                key=CSRF_COOKIE_NAME,
+                value=secrets.token_urlsafe(24),
+                httponly=False,
+                samesite="lax",
+                secure=app.state.settings.cookie_secure,
+                max_age=86400 * 7,
+                path="/",
+            )
         response.headers.setdefault("X-Content-Type-Options", "nosniff")
         response.headers.setdefault("X-Frame-Options", "DENY")
         response.headers.setdefault("Referrer-Policy", "strict-origin-when-cross-origin")
+        response.headers.setdefault("Permissions-Policy", "microphone=(self), camera=(self), geolocation=()")
+        response.headers.setdefault(
+            "Content-Security-Policy",
+            "default-src 'self'; "
+            "script-src 'self' 'unsafe-inline' https://cdn.jsdelivr.net https://checkout.razorpay.com; "
+            "style-src 'self' 'unsafe-inline' https://cdn.jsdelivr.net; "
+            "font-src 'self' data: https://cdn.jsdelivr.net; "
+            "img-src 'self' data: blob: https:; "
+            "connect-src 'self' https://api.razorpay.com; "
+            "frame-src https://api.razorpay.com https://checkout.razorpay.com; "
+            "base-uri 'self'; frame-ancestors 'none';",
+        )
+        if app.state.settings.cookie_secure:
+            response.headers.setdefault(
+                "Strict-Transport-Security", "max-age=31536000; includeSubDomains"
+            )
         return response
 
     def get_current_user(request: Request) -> dict[str, str]:
@@ -264,6 +382,11 @@ def create_app(
             raise HTTPException(
                 status_code=status.HTTP_401_UNAUTHORIZED,
                 detail="User account not found. Please sign up or log in.",
+            )
+        if int(payload.get("tv", 0)) != int(user.get("token_version", 0)):
+            raise HTTPException(
+                status_code=status.HTTP_401_UNAUTHORIZED,
+                detail="Session revoked. Please log in again.",
             )
         return user
 
@@ -332,6 +455,14 @@ def create_app(
     def serve_ui() -> FileResponse:
         return FileResponse(STATIC_DIR / "index.html")
 
+    @app.get("/manifest.json", include_in_schema=False)
+    def serve_manifest() -> FileResponse:
+        return FileResponse(STATIC_DIR / "manifest.json", media_type="application/manifest+json")
+
+    @app.get("/sw.js", include_in_schema=False)
+    def serve_sw() -> FileResponse:
+        return FileResponse(STATIC_DIR / "sw.js", media_type="application/javascript")
+
     @app.get("/robots.txt", include_in_schema=False)
     def robots_txt() -> PlainTextResponse:
         return PlainTextResponse("User-agent: *\nAllow: /\nAllow: /policies/\nDisallow: /api/\n")
@@ -398,7 +529,9 @@ def create_app(
     # ================= AUTHENTICATION =================
 
     @app.post("/api/auth/signup", status_code=status.HTTP_201_CREATED)
-    def signup(payload: SignUpRequest) -> dict:
+    def signup(payload: SignUpRequest, request: Request) -> dict:
+        client_host = request.client.host if request.client else "unknown"
+        _enforce_rate_limit(signup_limiter, f"signup:{client_host}")
         users: UserStore = app.state.users
         try:
             user = users.create_user(name=payload.name, email=payload.email, password=payload.password)
@@ -442,7 +575,18 @@ def create_app(
 
         users: UserStore = app.state.users
         try:
-            user = users.authenticate(email=payload.email, password=payload.password)
+            user = users.authenticate(
+                email=payload.email,
+                password=payload.password,
+                totp_code=payload.totp_code,
+            )
+        except AccountLockedError as exc:
+            raise HTTPException(status_code=status.HTTP_423_LOCKED, detail=str(exc)) from exc
+        except TotpRequiredError as exc:
+            return JSONResponse(
+                status_code=status.HTTP_403_FORBIDDEN,
+                content={"detail": str(exc), "code": "TOTP_REQUIRED"},
+            )
         except EmailNotVerifiedError as exc:
             raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=str(exc)) from exc
         if not user:
@@ -452,7 +596,9 @@ def create_app(
             user_id=user["user_id"],
             email=user["email"],
             secret=app.state.settings.auth_secret,
+            token_version=int(user.get("token_version") or 0),
         )
+        csrf_token = secrets.token_urlsafe(24)
         response.set_cookie(
             key=SESSION_COOKIE_NAME,
             value=token,
@@ -462,7 +608,16 @@ def create_app(
             max_age=86400 * 7,
             path="/",
         )
-        return {"user": user, "access_token": token}
+        response.set_cookie(
+            key=CSRF_COOKIE_NAME,
+            value=csrf_token,
+            httponly=False,
+            samesite="lax",
+            secure=app.state.settings.cookie_secure,
+            max_age=86400 * 7,
+            path="/",
+        )
+        return {"user": user, "access_token": token, "csrf_token": csrf_token}
 
     @app.get("/api/auth/google/login")
     def google_login() -> RedirectResponse:
@@ -551,10 +706,92 @@ def create_app(
     @app.post("/api/auth/logout")
     def logout(response: Response) -> dict[str, str]:
         response.delete_cookie(key=SESSION_COOKIE_NAME, path="/")
+        response.delete_cookie(key=CSRF_COOKIE_NAME, path="/")
         return {"status": "logged_out"}
 
+    @app.post("/api/auth/logout-all")
+    def logout_all_devices(
+        response: Response,
+        current_user: dict[str, str] = Depends(get_current_user),
+    ) -> dict[str, str]:
+        app.state.users.revoke_all_sessions(current_user["user_id"])
+        response.delete_cookie(key=SESSION_COOKIE_NAME, path="/")
+        response.delete_cookie(key=CSRF_COOKIE_NAME, path="/")
+        return {"status": "all_sessions_revoked"}
+
+    @app.get("/api/auth/2fa/status")
+    def get_2fa_status(current_user: dict[str, str] = Depends(get_current_user)) -> dict:
+        return {"totp_enabled": bool(current_user.get("totp_enabled"))}
+
+    @app.post("/api/auth/2fa/setup")
+    def setup_2fa(current_user: dict[str, str] = Depends(get_current_user)) -> dict:
+        try:
+            return app.state.users.begin_totp_setup(current_user["user_id"])
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    @app.post("/api/auth/2fa/enable")
+    def enable_2fa(
+        payload: EnableTotpRequest,
+        current_user: dict[str, str] = Depends(get_current_user),
+    ) -> dict:
+        try:
+            ok = app.state.users.enable_totp(current_user["user_id"], payload.code)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        if not ok:
+            raise HTTPException(status_code=400, detail="Invalid 6-digit authenticator code.")
+        return {"totp_enabled": True, "message": "Two-factor authentication enabled!"}
+
+    @app.post("/api/auth/2fa/disable")
+    def disable_2fa(
+        payload: DisableTotpRequest,
+        current_user: dict[str, str] = Depends(get_current_user),
+    ) -> dict:
+        if not app.state.users.disable_totp(
+            current_user["user_id"],
+            password=payload.password,
+            code=payload.code,
+        ):
+            raise HTTPException(
+                status_code=400,
+                detail="Enter your valid account password or current 6-digit 2FA code to disable.",
+            )
+        return {"totp_enabled": False, "message": "Two-factor authentication disabled."}
+
+    @app.delete("/api/auth/account")
+    def delete_my_account(
+        response: Response,
+        current_user: dict[str, str] = Depends(get_current_user),
+    ) -> dict[str, str]:
+        uid = current_user["user_id"]
+        agent: ProjectAgent = app.state.agent
+        # Clean LangGraph checkpoints for all user sessions first
+        for s in agent.sessions.list_sessions(user_id=uid):
+            agent.sessions.delete_session(s["session_id"], user_id=uid)
+        app.state.users.delete_user_account(uid)
+        response.delete_cookie(key=SESSION_COOKIE_NAME, path="/")
+        return {"status": "deleted"}
+
+    @app.get("/api/auth/export-data")
+    def export_my_data(current_user: dict[str, str] = Depends(get_current_user)) -> dict:
+        uid = current_user["user_id"]
+        agent: ProjectAgent = app.state.agent
+        return {
+            "user": current_user,
+            "sessions": agent.sessions.list_sessions(user_id=uid),
+            "memories": agent.memories.list_memories(uid),
+            "documents": agent.documents.list_documents(uid),
+            "files": agent.files.list_files(uid),
+            "gems": agent.gems.list_gems(uid),
+            "shares": agent.shares.list_shares(uid),
+            "usage": agent.usage.get_user_summary(uid),
+        }
+
     @app.post("/api/auth/forgot-password")
-    def forgot_password(payload: ForgotPasswordRequest) -> dict[str, str]:
+    def forgot_password(payload: ForgotPasswordRequest, request: Request) -> dict[str, str]:
+        client_host = request.client.host if request.client else "unknown"
+        _enforce_rate_limit(auth_action_limiter, f"forgot:{client_host}")
         token = app.state.users.create_password_reset(payload.email)
         if token:
             send_password_reset_email(app.state.settings, payload.email.strip().lower(), token)
@@ -601,6 +838,11 @@ def create_app(
                     "price_inr": spec.price_inr,
                     "duration_days": spec.duration_days,
                     "message_limit": msg_limit,
+                    "daily_image_limit": (
+                        app.state.settings.daily_image_limit
+                        if spec.tier == "free"
+                        else spec.daily_image_limit
+                    ),
                     "allow_vision": spec.allow_vision,
                     "unlocked": plan_allows_model(sub["tier"], spec),
                 }
@@ -652,6 +894,14 @@ def create_app(
             raise HTTPException(status_code=503, detail=str(exc)) from exc
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
+        send_payment_receipt_email(
+            app.state.settings,
+            to_email=current_user["email"],
+            plan_name=sub["display_name"],
+            order_id=payload.razorpay_order_id,
+            payment_id=payload.razorpay_payment_id,
+            amount_inr=SURYA_MODELS.get(sub["plan_id"], SURYA_MODELS["surya-core"]).price_inr,
+        )
         return {"status": "upgraded", "subscription": sub}
 
     @app.post("/api/billing/orders/{order_id}/sync")
@@ -709,6 +959,35 @@ def create_app(
             "users": user_rows,
         }
 
+    @app.get("/api/admin/analytics")
+    def admin_analytics(_admin: dict[str, str] = Depends(require_admin)) -> dict:
+        agent: ProjectAgent = app.state.agent
+        billing: BillingStore = app.state.billing
+        today = datetime.now(timezone.utc).date()
+        days = [(today - timedelta(days=i)).isoformat() for i in range(13, -1, -1)]
+        msg_counts = agent.usage.get_daily_counts()
+        img_counts = agent.files.get_daily_counts()
+        rev_counts = billing.get_daily_revenue_inr()
+        series = [
+            {
+                "date": d,
+                "label": d[5:],
+                "messages": msg_counts.get(d, 0),
+                "images": img_counts.get(d, 0),
+                "revenue_inr": rev_counts.get(d, 0.0),
+            }
+            for d in days
+        ]
+        return {
+            "days": series,
+            "modes": agent.usage.get_mode_breakdown(),
+            "totals": {
+                "messages_14d": sum(x["messages"] for x in series),
+                "images_14d": sum(x["images"] for x in series),
+                "revenue_14d": round(sum(x["revenue_inr"] for x in series), 2),
+            },
+        }
+
     @app.post("/api/admin/orders/{order_id}/sync")
     def admin_sync_order(
         order_id: str,
@@ -735,6 +1014,9 @@ def create_app(
             sub = app.state.billing.activate_plan(user_id, payload.plan_id)
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
+        app.state.users.log_admin_action(
+            _admin["user_id"], "plan_grant", target_id=user_id, detail=f"plan={payload.plan_id}"
+        )
         return {"user_id": user_id, "subscription": sub}
 
     @app.post("/api/admin/users/{user_id}/role")
@@ -749,7 +1031,17 @@ def create_app(
             raise HTTPException(status_code=400, detail=str(exc)) from exc
         if not updated:
             raise HTTPException(status_code=404, detail="User not found.")
+        app.state.users.log_admin_action(
+            _admin["user_id"], "role_change", target_id=user_id, detail=f"role={payload.role.strip().lower()}"
+        )
         return {"user_id": user_id, "role": payload.role.strip().lower()}
+
+    @app.get("/api/admin/audit")
+    def admin_audit_logs(
+        limit: int = Query(default=50, ge=1, le=200),
+        _admin: dict[str, str] = Depends(require_admin),
+    ) -> dict:
+        return {"logs": app.state.users.list_admin_audit_logs(limit=limit)}
 
     def _make_backup_file() -> Path:
         backups_dir = app.state.settings.db_path.parent / "backups"
@@ -776,10 +1068,15 @@ def create_app(
     @app.get("/api/sessions")
     def list_sessions(
         q: str = Query(default="", max_length=80),
+        project_id: str = Query(default="", max_length=40),
         current_user: dict[str, str] = Depends(get_current_user),
     ) -> dict[str, list[dict]]:
         agent: ProjectAgent = app.state.agent
-        return {"sessions": agent.sessions.list_sessions(user_id=current_user["user_id"], query=q)}
+        return {
+            "sessions": agent.sessions.list_sessions(
+                user_id=current_user["user_id"], query=q, project_id=project_id
+            )
+        }
 
     @app.get("/api/sessions/{session_id}")
     def get_session(
@@ -966,6 +1263,28 @@ def create_app(
 </html>"""
         return HTMLResponse(page)
 
+    @app.patch("/api/sessions/{session_id}/pin")
+    def pin_session(
+        session_id: str,
+        payload: PinSessionRequest,
+        current_user: dict[str, str] = Depends(get_current_user),
+    ) -> dict:
+        agent: ProjectAgent = app.state.agent
+        if not agent.sessions.set_pinned(session_id, current_user["user_id"], payload.pinned):
+            raise HTTPException(status_code=404, detail="Session not found.")
+        return {"session_id": session_id, "is_pinned": 1 if payload.pinned else 0}
+
+    @app.patch("/api/sessions/{session_id}/project")
+    def assign_session_project(
+        session_id: str,
+        payload: AssignProjectRequest,
+        current_user: dict[str, str] = Depends(get_current_user),
+    ) -> dict:
+        agent: ProjectAgent = app.state.agent
+        if not agent.sessions.set_project(session_id, current_user["user_id"], payload.project_id):
+            raise HTTPException(status_code=404, detail="Session not found.")
+        return {"session_id": session_id, "project_id": payload.project_id.strip()}
+
     @app.patch("/api/sessions/{session_id}")
     def rename_session(
         session_id: str,
@@ -1048,7 +1367,10 @@ def create_app(
         current_user: dict[str, str] = Depends(get_current_user),
     ) -> ChatResponse:
         agent: ProjectAgent = app.state.agent
+        billing: BillingStore = app.state.billing
         session_id, topic, model_id, persona, mode, images = _prepare_chat_turn(payload, current_user)
+        sub = billing.get_subscription(current_user["user_id"])
+        lang = payload.language if payload.language in SURYA_LANGUAGES else "en"
         reply = agent.chat(
             session_id=session_id,
             message=payload.message.strip(),
@@ -1058,6 +1380,9 @@ def create_app(
             model_id=model_id,
             persona=persona,
             mode=mode,
+            gem_id=payload.gem_id.strip(),
+            daily_image_limit=sub.get("daily_image_limit"),
+            language=lang,
         )
         return ChatResponse(session_id=session_id, topic=topic, model_id=model_id, reply=reply)
 
@@ -1067,7 +1392,10 @@ def create_app(
         current_user: dict[str, str] = Depends(get_current_user),
     ) -> StreamingResponse:
         agent: ProjectAgent = app.state.agent
+        billing: BillingStore = app.state.billing
         session_id, topic, model_id, persona, mode, images = _prepare_chat_turn(payload, current_user)
+        sub = billing.get_subscription(current_user["user_id"])
+        lang = payload.language if payload.language in SURYA_LANGUAGES else "en"
 
         def event_stream():
             events_q: queue.Queue[tuple[str, dict | str | None]] = queue.Queue()
@@ -1084,6 +1412,9 @@ def create_app(
                         model_id=model_id,
                         persona=persona,
                         mode=mode,
+                        gem_id=payload.gem_id.strip(),
+                        daily_image_limit=sub.get("daily_image_limit"),
+                        language=lang,
                     ):
                         events_q.put(("event", event))
                 except Exception as exc:
@@ -1126,6 +1457,7 @@ def create_app(
         file: UploadFile = File(...),
         current_user: dict[str, str] = Depends(get_current_user),
     ) -> dict:
+        _enforce_rate_limit(upload_limiter, f"upload:{current_user['user_id']}")
         agent: ProjectAgent = app.state.agent
         raw = await file.read()
         try:
@@ -1133,6 +1465,7 @@ def create_app(
                 user_id=current_user["user_id"],
                 filename=file.filename or "upload.txt",
                 raw_bytes=raw,
+                api_key=app.state.settings.google_api_key,
             )
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
@@ -1158,13 +1491,175 @@ def create_app(
     @app.get("/api/files")
     def list_generated_files(current_user: dict[str, str] = Depends(get_current_user)) -> dict:
         agent: ProjectAgent = app.state.agent
+        billing: BillingStore = app.state.billing
         uid = current_user["user_id"]
+        sub = billing.get_subscription(uid)
         return {
             "files": agent.files.list_files(uid),
             "image_quota": agent.files.get_daily_image_quota(
-                uid, daily_limit=app.state.settings.daily_image_limit
+                uid, daily_limit=sub.get("daily_image_limit", app.state.settings.daily_image_limit)
             ),
         }
+
+    @app.post("/api/canvas/export-pdf", status_code=status.HTTP_201_CREATED)
+    def export_canvas_pdf(
+        payload: CanvasExportPdfRequest,
+        current_user: dict[str, str] = Depends(get_current_user),
+    ) -> dict:
+        _enforce_rate_limit(upload_limiter, f"canvas:{current_user['user_id']}")
+        agent: ProjectAgent = app.state.agent
+        pdf_bytes = build_pdf_bytes(
+            title=payload.title.strip() or "Surya AI Document",
+            markdown_content=payload.content,
+            subtitle=payload.subtitle.strip(),
+        )
+        fname = payload.filename.strip() or "surya_canvas.pdf"
+        if not fname.lower().endswith(".pdf"):
+            fname += ".pdf"
+        saved = agent.files.save_file(
+            user_id=current_user["user_id"],
+            filename=fname,
+            mime_type="application/pdf",
+            content=pdf_bytes,
+        )
+        return {"file": saved}
+
+    @app.post("/api/canvas/export", status_code=status.HTTP_201_CREATED)
+    def export_canvas_multi(
+        payload: CanvasExportRequest,
+        current_user: dict[str, str] = Depends(get_current_user),
+    ) -> dict:
+        _enforce_rate_limit(upload_limiter, f"canvas:{current_user['user_id']}")
+        agent: ProjectAgent = app.state.agent
+        fmt = (payload.format or "pdf").strip().lower()
+        title = payload.title.strip() or "Surya AI Document"
+        stem = Path(payload.filename.strip() or "surya_canvas").stem or "surya_canvas"
+        if fmt == "docx":
+            raw = build_docx_bytes(title=title, markdown_content=payload.content, subtitle=payload.subtitle.strip())
+            saved = agent.files.save_file(
+                user_id=current_user["user_id"],
+                filename=f"{stem}.docx",
+                mime_type="application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+                content=raw,
+            )
+        elif fmt == "html":
+            raw = build_html_bytes(title=title, markdown_content=payload.content, subtitle=payload.subtitle.strip())
+            saved = agent.files.save_file(
+                user_id=current_user["user_id"],
+                filename=f"{stem}.html",
+                mime_type="text/html",
+                content=raw,
+            )
+        else:
+            raw = build_pdf_bytes(title=title, markdown_content=payload.content, subtitle=payload.subtitle.strip())
+            saved = agent.files.save_file(
+                user_id=current_user["user_id"],
+                filename=f"{stem}.pdf",
+                mime_type="application/pdf",
+                content=raw,
+            )
+        return {"file": saved}
+
+    # ================= PROJECTS (WORKSPACES / FOLDERS) =================
+
+    @app.get("/api/projects")
+    def list_projects(current_user: dict[str, str] = Depends(get_current_user)) -> dict:
+        return {"projects": app.state.agent.projects.list_projects(current_user["user_id"])}
+
+    @app.post("/api/projects", status_code=status.HTTP_201_CREATED)
+    def create_project(
+        payload: CreateProjectRequest,
+        current_user: dict[str, str] = Depends(get_current_user),
+    ) -> dict:
+        try:
+            proj = app.state.agent.projects.create_project(
+                user_id=current_user["user_id"], name=payload.name, description=payload.description
+            )
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        return {"project": proj}
+
+    @app.delete("/api/projects/{project_id}")
+    def delete_project(
+        project_id: str,
+        current_user: dict[str, str] = Depends(get_current_user),
+    ) -> dict[str, str]:
+        if not app.state.agent.projects.delete_project(current_user["user_id"], project_id):
+            raise HTTPException(status_code=404, detail="Project not found.")
+        return {"deleted": project_id}
+
+    # ================= REMINDERS / DAILY GOALS =================
+
+    @app.get("/api/reminders")
+    def list_reminders(current_user: dict[str, str] = Depends(get_current_user)) -> dict:
+        return {"reminders": app.state.agent.reminders.list_reminders(current_user["user_id"])}
+
+    @app.post("/api/reminders", status_code=status.HTTP_201_CREATED)
+    def create_reminder(
+        payload: CreateReminderRequest,
+        current_user: dict[str, str] = Depends(get_current_user),
+    ) -> dict:
+        try:
+            rem = app.state.agent.reminders.create_reminder(
+                user_id=current_user["user_id"], title=payload.title, due_at=payload.due_at
+            )
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        return {"reminder": rem}
+
+    @app.patch("/api/reminders/{reminder_id}")
+    def update_reminder(
+        reminder_id: str,
+        payload: UpdateReminderRequest,
+        current_user: dict[str, str] = Depends(get_current_user),
+    ) -> dict:
+        if not app.state.agent.reminders.set_done(current_user["user_id"], reminder_id, payload.done):
+            raise HTTPException(status_code=404, detail="Reminder not found.")
+        return {"reminder_id": reminder_id, "done": payload.done}
+
+    @app.delete("/api/reminders/{reminder_id}")
+    def delete_reminder(
+        reminder_id: str,
+        current_user: dict[str, str] = Depends(get_current_user),
+    ) -> dict[str, str]:
+        if not app.state.agent.reminders.delete_reminder(current_user["user_id"], reminder_id):
+            raise HTTPException(status_code=404, detail="Reminder not found.")
+        return {"deleted": reminder_id}
+
+    # ================= CUSTOM SURYA AGENTS (GEMS) =================
+
+    @app.get("/api/gems")
+    def list_gems(current_user: dict[str, str] = Depends(get_current_user)) -> dict:
+        agent: ProjectAgent = app.state.agent
+        return {"gems": agent.gems.list_gems(current_user["user_id"])}
+
+    @app.post("/api/gems", status_code=status.HTTP_201_CREATED)
+    def create_gem(
+        payload: CreateGemRequest,
+        current_user: dict[str, str] = Depends(get_current_user),
+    ) -> dict:
+        agent: ProjectAgent = app.state.agent
+        try:
+            gem = agent.gems.create_gem(
+                user_id=current_user["user_id"],
+                name=payload.name,
+                description=payload.description,
+                instructions=payload.instructions,
+                default_mode=payload.default_mode,
+            )
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        return {"gem": gem}
+
+    @app.delete("/api/gems/{gem_id}")
+    def delete_gem(
+        gem_id: str,
+        current_user: dict[str, str] = Depends(get_current_user),
+    ) -> dict[str, str]:
+        agent: ProjectAgent = app.state.agent
+        if not agent.gems.delete_gem(current_user["user_id"], gem_id):
+            raise HTTPException(status_code=404, detail="Custom agent not found.")
+        return {"deleted": gem_id}
 
     @app.get("/api/files/{file_id}")
     def get_generated_file(
@@ -1234,11 +1729,12 @@ def create_app(
         agent: ProjectAgent = app.state.agent
         billing: BillingStore = app.state.billing
         uid = current_user["user_id"]
+        sub = billing.get_subscription(uid)
         return {
             "usage": agent.usage.get_user_summary(uid),
-            "subscription": billing.get_subscription(uid),
+            "subscription": sub,
             "image_quota": agent.files.get_daily_image_quota(
-                uid, daily_limit=app.state.settings.daily_image_limit
+                uid, daily_limit=sub.get("daily_image_limit", app.state.settings.daily_image_limit)
             ),
         }
 

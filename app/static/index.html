@@ -3,6 +3,8 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta name="theme-color" content="#0e1117" />
+  <link rel="manifest" href="/manifest.json" />
   <title>Surya AI</title>
   <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Ccircle cx='32' cy='32' r='28' fill='%230e1117' stroke='%2360a5fa' stroke-width='4'/%3E%3Ctext x='32' y='42' font-family='Arial' font-size='30' font-weight='bold' text-anchor='middle' fill='%23fbbf24'%3ES%3C/text%3E%3C/svg%3E" />
   <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.css" crossorigin="anonymous" />
@@ -1313,6 +1315,150 @@
       animation: pulse 1.2s infinite;
     }
 
+    /* ================= CITATION BADGES, PIN, CANVAS & ANALYTICS ================= */
+    .cite-badge {
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+      padding: 1px 7px;
+      margin: 0 2px;
+      border-radius: 999px;
+      font-size: 0.75rem;
+      font-weight: 600;
+      border: 1px solid rgba(96, 165, 250, 0.42);
+      background: rgba(96, 165, 250, 0.12);
+      color: var(--accent-1);
+      white-space: nowrap;
+    }
+    .pin-dot {
+      font-size: 0.74rem;
+      color: var(--accent-3);
+      margin-right: 4px;
+      flex-shrink: 0;
+    }
+    .mode-chip.gem-chip {
+      border-color: rgba(167, 139, 250, 0.55);
+      background: rgba(167, 139, 250, 0.15);
+      color: var(--accent-2);
+    }
+    .canvas-panel {
+      position: fixed;
+      top: 0;
+      right: 0;
+      bottom: 0;
+      width: min(560px, 95vw);
+      background: var(--popover-bg);
+      border-left: 1px solid var(--border);
+      box-shadow: var(--shadow-lg);
+      z-index: 75;
+      display: flex;
+      flex-direction: column;
+      padding: 16px;
+      gap: 10px;
+    }
+    .canvas-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      padding-bottom: 8px;
+      border-bottom: 1px solid var(--border);
+    }
+    .canvas-editor {
+      flex: 1;
+      width: 100%;
+      resize: none;
+      background: var(--bg);
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      color: var(--text);
+      padding: 12px 14px;
+      font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+      font-size: 0.86rem;
+      line-height: 1.55;
+      outline: none;
+    }
+    .canvas-preview {
+      flex: 1;
+      overflow-y: auto;
+      background: var(--bg);
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      padding: 14px 16px;
+    }
+    .chart-box {
+      background: var(--bg);
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      padding: 12px;
+      margin-bottom: 10px;
+    }
+    .chart-title {
+      font-size: 0.78rem;
+      font-weight: 600;
+      color: var(--muted);
+      margin-bottom: 8px;
+      display: flex;
+      justify-content: space-between;
+    }
+    .voice-bar {
+      position: fixed;
+      bottom: 84px;
+      right: 22px;
+      z-index: 70;
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      background: var(--popover-bg);
+      border: 1px solid var(--border);
+      border-radius: 999px;
+      padding: 6px 12px;
+      box-shadow: var(--shadow-lg);
+      font-size: 0.8rem;
+    }
+    .followups-bar {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 6px;
+      margin-top: 8px;
+    }
+    .followup-chip {
+      padding: 5px 11px;
+      border-radius: 999px;
+      border: 1px solid var(--border);
+      background: var(--surface);
+      color: var(--muted);
+      font-size: 0.78rem;
+      cursor: pointer;
+      font-family: inherit;
+    }
+    .followup-chip:hover { border-color: var(--accent-1); color: var(--accent-1); }
+    .compare-wrap {
+      position: relative;
+      width: 100%;
+      max-width: 520px;
+      aspect-ratio: 1 / 1;
+      overflow: hidden;
+      border-radius: 12px;
+      border: 1px solid var(--border);
+      margin: 0 auto;
+      background: #000;
+    }
+    .compare-wrap img {
+      position: absolute;
+      inset: 0;
+      width: 100%;
+      height: 100%;
+      object-fit: contain;
+    }
+    .compare-after {
+      clip-path: inset(0 0 0 50%);
+    }
+    .drop-active {
+      outline: 2px dashed var(--accent-1);
+      outline-offset: -8px;
+    }
+
     @media (max-width: 820px) {
       aside { position: fixed; top: 0; left: 0; bottom: 0; z-index: 30; transform: translateX(-100%); }
       aside.collapsed { width: 285px; padding: 14px; }
@@ -1385,6 +1531,10 @@
             <button type="button" class="pw-toggle" data-target="login-password">Show</button>
           </div>
         </div>
+        <div class="field hidden" id="login-totp-wrap">
+          <label for="login-totp">2FA Authenticator Code</label>
+          <input id="login-totp" type="text" inputmode="numeric" maxlength="6" placeholder="6-digit code from app" />
+        </div>
         <button type="submit" class="btn-primary" id="login-btn">Log In to Surya AI</button>
         <button type="button" class="link-btn" id="open-reset-btn">Forgot password?</button>
       </form>
@@ -1448,6 +1598,12 @@
       <div class="sessions" id="sessions-list"></div>
 
       <div class="sidebar-nav-group">
+        <button type="button" class="sidebar-nav-btn" id="open-projects-btn" title="Projects">
+          <span class="nav-ico">&#128193;</span><span class="nav-label">Projects</span>
+        </button>
+        <button type="button" class="sidebar-nav-btn" id="open-gems-btn" title="Surya Agents">
+          <span class="nav-ico">&#10024;</span><span class="nav-label">Surya Agents</span>
+        </button>
         <button type="button" class="sidebar-nav-btn" id="open-docs-btn" title="Knowledge Docs">
           <span class="nav-ico">&#128196;</span><span class="nav-label">Knowledge Docs</span>
         </button>
@@ -1472,6 +1628,28 @@
           </button>
           <button type="button" class="settings-item" id="open-perms-btn">
             <span class="settings-item-left"><span>&#128274;</span><span>Privacy &amp; permissions</span></span>
+          </button>
+          <button type="button" class="settings-item" id="open-reminders-btn">
+            <span class="settings-item-left"><span>&#9200;</span><span>Reminders</span></span>
+          </button>
+          <div class="menu-field" style="padding-top:2px;">
+            <label for="lang-select">Language &amp; Voice</label>
+            <select id="lang-select">
+              <option value="en">English (en-US)</option>
+              <option value="hi">Hindi (hi-IN)</option>
+              <option value="mr">Marathi (mr-IN)</option>
+              <option value="ta">Tamil (ta-IN)</option>
+              <option value="te">Telugu (te-IN)</option>
+              <option value="gu">Gujarati (gu-IN)</option>
+              <option value="bn">Bengali (bn-IN)</option>
+              <option value="es">Spanish (es-ES)</option>
+              <option value="fr">French (fr-FR)</option>
+              <option value="de">German (de-DE)</option>
+            </select>
+          </div>
+          <button type="button" class="settings-item" id="auto-speak-toggle">
+            <span class="settings-item-left"><span>&#128266;</span><span>Hands-free voice</span></span>
+            <span id="auto-speak-state" style="font-size:0.72rem; font-weight:600; color:var(--muted);">OFF</span>
           </button>
           <div class="settings-sep"></div>
           <div style="font-size:0.74rem; color:var(--muted); padding:4px 11px 2px; font-weight:600; text-transform:uppercase; letter-spacing:0.05em;">Theme</div>
@@ -1542,6 +1720,9 @@
                 <input id="topic-input" type="text" placeholder="Optional topic focus..." />
               </div>
               <div class="settings-sep"></div>
+              <button type="button" class="settings-item" id="open-canvas-btn">
+                <span class="settings-item-left"><span>&#128221;</span><span>Open Live Canvas</span></span>
+              </button>
               <button type="button" class="settings-item hidden" id="share-btn">
                 <span class="settings-item-left"><span>&#128279;</span><span>Share chat</span></span>
               </button>
@@ -1563,15 +1744,20 @@
       <div class="composer-wrap">
         <form class="composer-box" id="chat-form">
           <div class="mode-chip-bar hidden" id="active-mode-bar">
-            <span class="mode-chip" id="active-mode-chip">
+            <span class="mode-chip hidden" id="active-mode-chip">
               <span id="active-mode-label">Create image</span>
               <button type="button" class="mode-chip-x" id="clear-mode-btn" title="Exit mode">&times;</button>
+            </span>
+            <span class="mode-chip gem-chip hidden" id="active-gem-chip">
+              <span id="active-gem-label">Agent</span>
+              <button type="button" class="mode-chip-x" id="clear-gem-btn" title="Clear agent">&times;</button>
             </span>
           </div>
           <div class="attachments-preview hidden" id="attachments-preview"></div>
           <div class="composer-row">
-            <input type="file" id="doc-upload-input" class="hidden" accept=".pdf,.docx,.xlsx,.txt,.md,.py,.json,.csv,.log" />
+            <input type="file" id="doc-upload-input" class="hidden" accept=".pdf,.docx,.xlsx,.txt,.md,.py,.json,.csv,.log,.png,.jpg,.jpeg,.webp" />
             <input type="file" id="img-upload-input" class="hidden" accept="image/png,image/jpeg,image/webp,image/gif" />
+            <input type="file" id="camera-upload-input" class="hidden" accept="image/*" capture="environment" />
             <div class="plus-anchor">
               <button type="button" class="plus-btn" id="plus-menu-btn" title="Add files, photos, or tools" aria-label="Add files, photos, or tools" aria-expanded="false">+</button>
               <div class="plus-menu hidden" id="plus-menu" role="menu">
@@ -1586,6 +1772,12 @@
                   <span class="settings-item-left">
                     <span>&#128444;</span>
                     <span><strong>Photos &amp; gallery</strong><span class="plus-menu-sub">Analyze or edit your images</span></span>
+                  </span>
+                </button>
+                <button type="button" class="settings-item" id="plus-take-photo">
+                  <span class="settings-item-left">
+                    <span>&#128247;</span>
+                    <span><strong>Take photo</strong><span class="plus-menu-sub">Click a photo with your camera</span></span>
                   </span>
                 </button>
                 <div class="settings-sep"></div>
@@ -1612,6 +1804,13 @@
                   <span class="settings-item-left">
                     <span>&#128218;</span>
                     <span><strong>Guided learning</strong><span class="plus-menu-sub">Step-by-step tutor &amp; practice questions</span></span>
+                  </span>
+                </button>
+                <div class="settings-sep"></div>
+                <button type="button" class="settings-item" id="plus-open-templates">
+                  <span class="settings-item-left">
+                    <span>&#128203;</span>
+                    <span><strong>Prompt templates</strong><span class="plus-menu-sub">One-click Resume, SQL, Email &amp; Study prompts</span></span>
                   </span>
                 </button>
               </div>
@@ -1772,11 +1971,42 @@
       </div>
       <div style="font-size:0.82rem; color:var(--muted);">Control which device permissions Surya AI may access. Changes apply immediately.</div>
       <div class="modal-list" id="perms-list"></div>
+      <div class="settings-sep"></div>
+      <div style="display:flex; flex-direction:column; gap:8px;">
+        <div style="display:flex; align-items:center; justify-content:space-between; gap:8px;">
+          <div>
+            <div style="font-size:0.86rem; font-weight:600;">Two-Factor Authentication (2FA)</div>
+            <div style="font-size:0.75rem; color:var(--muted);" id="totp-status-text">Checking status...</div>
+          </div>
+          <button type="button" class="perm-btn" id="totp-setup-btn">Setup 2FA</button>
+        </div>
+        <div id="totp-setup-panel" class="hidden" style="background:rgba(15,23,42,0.55); border:1px solid var(--border); border-radius:10px; padding:10px; display:flex; flex-direction:column; gap:8px;">
+          <div style="font-size:0.76rem; color:var(--muted);">Add this key to Google Authenticator, Authy, or 1Password:</div>
+          <div style="font-family:monospace; font-size:0.84rem; word-break:break-all; color:var(--text);" id="totp-secret-display"></div>
+          <div style="display:flex; gap:6px;">
+            <input id="totp-verify-input" class="search-input" type="text" inputmode="numeric" maxlength="6" placeholder="Enter 6-digit code" />
+            <button type="button" class="perm-btn primary" id="totp-enable-btn">Enable</button>
+          </div>
+        </div>
+        <div id="totp-disable-panel" class="hidden" style="display:flex; gap:6px;">
+          <input id="totp-disable-input" class="search-input" type="password" placeholder="Password or 6-digit code to disable" />
+          <button type="button" class="perm-btn" id="totp-disable-btn" style="border-color:var(--danger); color:var(--danger);">Disable 2FA</button>
+        </div>
+      </div>
+      <div class="settings-sep"></div>
+      <div style="display:flex; gap:8px; flex-wrap:wrap; justify-content:space-between;">
+        <button type="button" class="perm-btn" id="export-my-data-btn">Export my data (.json)</button>
+        <button type="button" class="perm-btn" id="logout-all-btn" style="border-color:var(--danger); color:var(--danger);">Log out all devices</button>
+        <button type="button" class="perm-btn" id="delete-account-btn" style="border-color:var(--danger); background:rgba(248,113,113,0.14); color:var(--danger);">Delete account</button>
+      </div>
     </div>
   </div>
 
   <!-- ================= FLOATING SIDEBAR CHAT OPTIONS (⋮) MENU ================= -->
   <div class="chat-row-menu hidden" id="chat-row-menu" role="menu">
+    <button type="button" class="settings-item" id="row-menu-pin">
+      <span class="settings-item-left"><span>&#128204;</span><span id="row-menu-pin-label">Pin</span></span>
+    </button>
     <button type="button" class="settings-item" id="row-menu-rename">
       <span class="settings-item-left"><span>&#9998;</span><span>Rename</span></span>
     </button>
@@ -1825,15 +2055,172 @@
       <div class="auth-tabs" style="margin-bottom:0;">
         <button type="button" class="auth-tab active" id="admin-tab-users">Users &amp; Roles</button>
         <button type="button" class="auth-tab" id="admin-tab-orders">Razorpay Orders</button>
+        <button type="button" class="auth-tab" id="admin-tab-analytics">Analytics</button>
       </div>
       <div class="modal-list" id="admin-users-list"></div>
       <div class="modal-list hidden" id="admin-orders-list"></div>
+      <div class="modal-list hidden" id="admin-analytics-panel"></div>
+    </div>
+  </div>
+
+  <!-- ================= CUSTOM SURYA AGENTS (GEMS) MODAL ================= -->
+  <div class="modal-backdrop hidden" id="gems-modal">
+    <div class="modal" style="max-width:540px;">
+      <div class="modal-head">
+        <h3>Surya Agents (Custom Gems)</h3>
+        <button type="button" class="icon-sm" id="close-gems-btn">Close</button>
+      </div>
+      <div style="font-size:0.82rem; color:var(--muted);">Create reusable assistants with custom instructions and default modes.</div>
+      <form id="create-gem-form" style="display:flex; flex-direction:column; gap:8px;">
+        <div style="display:flex; gap:8px;">
+          <input id="gem-name-input" class="search-input" type="text" required minlength="2" maxlength="80" placeholder="Agent name (e.g. Resume Coach)" />
+          <select id="gem-mode-select" class="model-select" style="min-width:140px;">
+            <option value="chat">Standard</option>
+            <option value="image">Create image</option>
+            <option value="deep_research">Deep research</option>
+            <option value="pdf">PDF Builder</option>
+            <option value="learning">Guided learning</option>
+          </select>
+        </div>
+        <input id="gem-desc-input" class="search-input" type="text" maxlength="300" placeholder="Short description (optional)" />
+        <textarea id="gem-instr-input" class="search-input" rows="3" required minlength="2" maxlength="8000" placeholder="Instructions for how this Surya Agent should behave..."></textarea>
+        <button type="submit" class="btn-primary" style="width:auto; align-self:flex-end; padding:8px 16px;">Create Agent</button>
+      </form>
+      <div class="modal-list" id="gems-list"></div>
+    </div>
+  </div>
+
+  <!-- ================= LIVE CANVAS SIDE-PANEL (MARKDOWN -> PDF) ================= -->
+  <aside class="canvas-panel hidden" id="canvas-panel" aria-label="Live Canvas">
+    <div class="canvas-head">
+      <strong class="spark-grad">Surya Canvas</strong>
+      <div style="display:flex; gap:6px; align-items:center; flex-wrap:wrap;">
+        <button type="button" class="icon-sm" id="canvas-toggle-preview">Preview</button>
+        <button type="button" class="icon-sm" id="canvas-web-preview-btn">Web</button>
+        <button type="button" class="icon-sm" id="canvas-copy-btn">Copy</button>
+        <button type="button" class="icon-sm" id="canvas-export-docx-btn">DOCX</button>
+        <button type="button" class="icon-sm" id="canvas-export-html-btn">HTML</button>
+        <button type="button" class="perm-btn allow" id="canvas-export-pdf-btn" style="padding:5px 12px; font-size:0.78rem;">PDF</button>
+        <button type="button" class="icon-sm" id="close-canvas-btn">Close</button>
+      </div>
+    </div>
+    <div style="display:flex; gap:8px;">
+      <input id="canvas-title-input" class="search-input" type="text" placeholder="Document title..." value="Surya AI Document" />
+      <input id="canvas-filename-input" class="search-input" type="text" placeholder="filename.pdf" value="surya_canvas.pdf" style="max-width:180px;" />
+    </div>
+    <textarea id="canvas-editor" class="canvas-editor" placeholder="Write or paste Markdown or HTML here, edit freely, then export as PDF, DOCX, or HTML..."></textarea>
+    <div id="canvas-preview" class="canvas-preview ai-content hidden"></div>
+    <iframe id="canvas-web-iframe" class="canvas-preview hidden" sandbox="allow-scripts" title="Live Web Preview" style="border:1px solid var(--border); background:#fff; padding:0;"></iframe>
+  </aside>
+
+  <!-- ================= VOICE PLAYBACK BAR ================= -->
+  <div class="voice-bar hidden" id="voice-bar">
+    <span>Speaking...</span>
+    <button type="button" class="icon-sm" id="voice-pause-btn">Pause</button>
+    <button type="button" class="icon-sm danger" id="voice-stop-btn">Stop</button>
+  </div>
+
+  <!-- ================= CAMERA CAPTURE MODAL ================= -->
+  <div class="modal-backdrop hidden" id="camera-modal" role="dialog" aria-modal="true">
+    <div class="modal" style="max-width:480px;">
+      <div class="modal-head">
+        <h3>Take Photo</h3>
+        <button type="button" class="icon-sm" id="close-camera-btn">Close</button>
+      </div>
+      <div style="background:#000; border-radius:12px; overflow:hidden; display:grid; place-items:center; min-height:240px;">
+        <video id="camera-video" autoplay playsinline muted style="width:100%; max-height:360px; object-fit:cover; display:block;"></video>
+      </div>
+      <canvas id="camera-canvas" class="hidden"></canvas>
+      <div style="display:flex; justify-content:space-between; align-items:center; gap:8px;">
+        <button type="button" class="perm-btn" id="camera-flip-btn">Flip camera</button>
+        <button type="button" class="perm-btn allow" id="camera-capture-btn">Capture Photo</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- ================= PROMPT TEMPLATES MODAL ================= -->
+  <div class="modal-backdrop hidden" id="templates-modal">
+    <div class="modal" style="max-width:520px;">
+      <div class="modal-head">
+        <h3>Prompt Templates</h3>
+        <button type="button" class="icon-sm" id="close-templates-btn">Close</button>
+      </div>
+      <div class="modal-list" id="templates-list"></div>
+    </div>
+  </div>
+
+  <!-- ================= PROJECTS (WORKSPACES) MODAL ================= -->
+  <div class="modal-backdrop hidden" id="projects-modal">
+    <div class="modal" style="max-width:500px;">
+      <div class="modal-head">
+        <h3>Projects (Chat Folders)</h3>
+        <button type="button" class="icon-sm" id="close-projects-btn">Close</button>
+      </div>
+      <form id="create-project-form" style="display:flex; gap:8px;">
+        <input id="project-name-input" class="search-input" type="text" required minlength="2" maxlength="60" placeholder="New project name..." />
+        <button type="submit" class="btn-primary" style="width:auto; padding:8px 14px;">Add</button>
+      </form>
+      <div class="modal-list" id="projects-list"></div>
+    </div>
+  </div>
+
+  <!-- ================= REMINDERS MODAL ================= -->
+  <div class="modal-backdrop hidden" id="reminders-modal">
+    <div class="modal" style="max-width:500px;">
+      <div class="modal-head">
+        <h3>Reminders &amp; Study Goals</h3>
+        <button type="button" class="icon-sm" id="close-reminders-btn">Close</button>
+      </div>
+      <form id="create-reminder-form" style="display:flex; gap:8px; flex-wrap:wrap;">
+        <input id="reminder-title-input" class="search-input" type="text" required minlength="2" maxlength="160" placeholder="Add reminder or study goal..." style="flex:1;" />
+        <input id="reminder-due-input" class="search-input" type="text" maxlength="40" placeholder="Due (e.g. Tomorrow 9am)" style="max-width:170px;" />
+        <button type="submit" class="btn-primary" style="width:auto; padding:8px 14px;">Save</button>
+      </form>
+      <div class="modal-list" id="reminders-list"></div>
+    </div>
+  </div>
+
+  <!-- ================= BEFORE / AFTER IMAGE COMPARE MODAL ================= -->
+  <div class="modal-backdrop hidden" id="compare-modal">
+    <div class="modal" style="max-width:580px;">
+      <div class="modal-head">
+        <h3>Before / After Compare</h3>
+        <button type="button" class="icon-sm" id="close-compare-btn">Close</button>
+      </div>
+      <div class="compare-wrap">
+        <img id="compare-before-img" alt="Original photo" />
+        <img id="compare-after-img" class="compare-after" alt="Edited photo" />
+      </div>
+      <input type="range" id="compare-slider" min="0" max="100" value="50" style="width:100%;" />
     </div>
   </div>
 
   <div id="toast" class="toast hidden"></div>
 
   <script>
+    // Automatically attach X-CSRF-Token header from surya_csrf cookie on same-origin mutations
+    (function setupCsrfFetch() {
+      const origFetch = window.fetch.bind(window);
+      function readCsrfCookie() {
+        const m = document.cookie.match(/(?:^|;\s*)surya_csrf=([^;]+)/);
+        return m ? decodeURIComponent(m[1]) : "";
+      }
+      window.fetch = function (input, init = {}) {
+        const method = String(init.method || (input instanceof Request ? input.method : "GET")).toUpperCase();
+        const urlStr = typeof input === "string" ? input : (input instanceof Request ? input.url : "");
+        const isSameOrigin = !urlStr.startsWith("http") || urlStr.startsWith(window.location.origin);
+        if (isSameOrigin && ["POST", "PUT", "PATCH", "DELETE"].includes(method)) {
+          const csrf = readCsrfCookie();
+          if (csrf) {
+            const headers = new Headers(init.headers || (input instanceof Request ? input.headers : undefined));
+            if (!headers.has("X-CSRF-Token")) headers.set("X-CSRF-Token", csrf);
+            init = { ...init, headers };
+          }
+        }
+        return origFetch(input, init);
+      };
+    })();
+
     const authView = document.getElementById("auth-view");
     const appView = document.getElementById("app-view");
     const authAlert = document.getElementById("auth-alert");
@@ -1864,6 +2251,11 @@
     let currentSessionId = null;
     let selectedModelId = "surya-mini";
     let activeMode = "chat";
+    let activeGemId = "";
+    let activeGemName = "";
+    let activeProjectId = "";
+    let activeLanguage = localStorage.getItem("surya_lang") || "en";
+    let autoSpeak = localStorage.getItem("surya_auto_speak") === "1";
     let billingState = null;
     let pendingImages = [];
     let activeAbortController = null;
@@ -1995,7 +2387,8 @@
           /\[([^\]]+)\]\((?:https?:\/\/[^)\s/]+)?(\/api\/files\/[a-zA-Z0-9_-]+)(?:\?download=1)?\)/g,
           (_, label, url) => renderFileCardHtml(url, label)
         )
-        .replace(/\[([^\]]+)\]\((https?:\/\/[^)\s]+)\)/g, '<a href="$2" target="_blank" rel="noopener noreferrer">$1</a>');
+        .replace(/\[([^\]]+)\]\((https?:\/\/[^)\s]+)\)/g, '<a href="$2" target="_blank" rel="noopener noreferrer">$1</a>')
+        .replace(/\[([^\]|]+\.(?:pdf|docx|xlsx|txt|md|csv|json|py|log|png|jpg|jpeg|webp)\s*\|\s*chunk\s*\d+)\]/gi, '<span class="cite-badge">&#128196; $1</span>');
     }
 
     function renderMarkdown(raw) {
@@ -2078,11 +2471,97 @@
       }
     }
 
-    function speakText(text) {
-      if (!("speechSynthesis" in window)) return;
-      window.speechSynthesis.cancel();
-      window.speechSynthesis.speak(new SpeechSynthesisUtterance(text));
+    const voiceBar = document.getElementById("voice-bar");
+    const voicePauseBtn = document.getElementById("voice-pause-btn");
+    const voiceStopBtn = document.getElementById("voice-stop-btn");
+    const autoSpeakState = document.getElementById("auto-speak-state");
+
+    function updateAutoSpeakLabel() {
+      if (autoSpeakState) {
+        autoSpeakState.textContent = autoSpeak ? "ON" : "OFF";
+        autoSpeakState.style.color = autoSpeak ? "var(--success)" : "var(--muted)";
+      }
     }
+    updateAutoSpeakLabel();
+    let startVoiceListening = null;
+    let startBargeInListening = null;
+    let stopBargeInListening = null;
+    let stopVoiceListening = null;
+    let activeUtterToken = 0;
+
+    document.getElementById("auto-speak-toggle").onclick = () => {
+      autoSpeak = !autoSpeak;
+      localStorage.setItem("surya_auto_speak", autoSpeak ? "1" : "0");
+      updateAutoSpeakLabel();
+      closeSettingsPopover();
+      if (autoSpeak) {
+        showToast("Hands-free voice ON — speak anytime, even to interrupt!", "success");
+        if (typeof startVoiceListening === "function") startVoiceListening();
+      } else {
+        if (typeof stopVoiceListening === "function") stopVoiceListening();
+        stopSpeaking();
+        showToast("Hands-free voice disabled", "success");
+      }
+    };
+
+    function stopSpeaking() {
+      activeUtterToken += 1;
+      if (typeof stopBargeInListening === "function") stopBargeInListening();
+      if ("speechSynthesis" in window) window.speechSynthesis.cancel();
+      if (voiceBar) voiceBar.classList.add("hidden");
+      if (voicePauseBtn) voicePauseBtn.textContent = "Pause";
+    }
+    function speakText(text, onDone = null) {
+      if (!("speechSynthesis" in window)) {
+        if (typeof onDone === "function") onDone();
+        return;
+      }
+      stopSpeaking();
+      const myToken = activeUtterToken;
+      const plain = String(text || "")
+        .replace(/!\[[^\]]*\]\([^)]+\)/g, "")
+        .replace(/\[([^\]]+)\]\([^)]+\)/g, "$1")
+        .replace(/[`*_#>-]+/g, " ")
+        .trim();
+      if (!plain) {
+        if (typeof onDone === "function") onDone();
+        return;
+      }
+      const utter = new SpeechSynthesisUtterance(plain.slice(0, 1800));
+      utter.lang = LANG_LOCALES[activeLanguage] || "en-US";
+      utter.onstart = () => {
+        if (myToken !== activeUtterToken) return;
+        if (voiceBar) voiceBar.classList.remove("hidden");
+        // In hands-free mode, keep mic listening in barge-in mode so user can interrupt anytime
+        if (autoSpeak && typeof startBargeInListening === "function") {
+          startBargeInListening();
+        }
+      };
+      utter.onend = () => {
+        if (myToken !== activeUtterToken) return; // Interrupted by user — don't restart over active listening
+        if (voiceBar) voiceBar.classList.add("hidden");
+        if (typeof onDone === "function") onDone();
+      };
+      utter.onerror = () => {
+        if (myToken !== activeUtterToken) return;
+        if (voiceBar) voiceBar.classList.add("hidden");
+        if (typeof onDone === "function") onDone();
+      };
+      window.speechSynthesis.speak(utter);
+    }
+    if (voicePauseBtn) {
+      voicePauseBtn.onclick = () => {
+        if (!("speechSynthesis" in window)) return;
+        if (window.speechSynthesis.paused) {
+          window.speechSynthesis.resume();
+          voicePauseBtn.textContent = "Pause";
+        } else {
+          window.speechSynthesis.pause();
+          voicePauseBtn.textContent = "Resume";
+        }
+      };
+    }
+    if (voiceStopBtn) voiceStopBtn.onclick = stopSpeaking;
 
     function buildAiActions(rawText, isLast, aiIndex, savedRating = 0) {
       const bar = document.createElement("div");
@@ -2098,6 +2577,26 @@
         setTimeout(() => { copyBtn.textContent = "Copy"; }, 1200);
       };
       bar.appendChild(copyBtn);
+
+      const canvasBtn = document.createElement("button");
+      canvasBtn.type = "button";
+      canvasBtn.className = "msg-action-btn";
+      canvasBtn.textContent = "Open in Canvas";
+      canvasBtn.onclick = () => openCanvas(rawText, "Surya AI Document");
+      bar.appendChild(canvasBtn);
+
+      if (/!\[[^\]]*\]\(\/api\/files\//.test(rawText)) {
+        const m = rawText.match(/!\[[^\]]*\]\((\/api\/files\/[a-zA-Z0-9_-]+)\)/);
+        const userImgs = Array.from(chatContainer.querySelectorAll(".user-bubble-img"));
+        if (m && userImgs.length) {
+          const cmpBtn = document.createElement("button");
+          cmpBtn.type = "button";
+          cmpBtn.className = "msg-action-btn";
+          cmpBtn.textContent = "Compare";
+          cmpBtn.onclick = () => openCompareModal(userImgs[userImgs.length - 1].src, m[1]);
+          bar.appendChild(cmpBtn);
+        }
+      }
 
       if ("speechSynthesis" in window) {
         const speakBtn = document.createElement("button");
@@ -2299,7 +2798,8 @@
 
     async function loadSessions() {
       const q = encodeURIComponent(searchSessionsInput.value.trim());
-      const res = await fetch(`/api/sessions?q=${q}`);
+      const p = encodeURIComponent(activeProjectId || "");
+      const res = await fetch(`/api/sessions?q=${q}&project_id=${p}`);
       if (res.status === 401) { showAuthScreen(); return; }
       if (!res.ok) return;
       const data = await res.json();
@@ -2310,7 +2810,7 @@
         item.dataset.sessionId = s.session_id;
         const title = document.createElement("span");
         title.className = "session-title";
-        title.textContent = s.title || "New chat";
+        title.textContent = (s.is_pinned ? "\uD83D\uDCCC " : "") + (s.title || "New chat");
         item.addEventListener("click", (e) => {
           if (e.target.closest(".session-actions")) return;
           openSession(s.session_id);
@@ -2575,6 +3075,8 @@
             model_id: selectedModelId,
             persona: personaSelect.value,
             mode: activeMode,
+            gem_id: activeGemId,
+            language: activeLanguage,
             images: imagesToSend.length ? imagesToSend : null,
             rewind_last: rewindLast,
           }),
@@ -2586,8 +3088,37 @@
         }
         if (res.status === 402) {
           const errData = await res.json();
-          pendingTurn.remove();
-          openUpgradeModal(errData.detail, errData.required_plan || "surya-core");
+          const reqPlan = errData.required_plan || "surya-core";
+          const reason = errData.detail || "This feature requires a plan upgrade.";
+          // Keep the user's chat intact and restore prompt/images so nothing is lost
+          if (!messageInput.value.trim()) messageInput.value = text;
+          if (imagesToSend.length && !pendingImages.length) {
+            pendingImages = imagesToSend.map((im, idx) => ({
+              name: `image_${idx + 1}`,
+              mime_type: im.mime_type,
+              data: im.data,
+            }));
+            renderAttachmentChips();
+          }
+          statusEl.classList.add("hidden");
+          const card = document.createElement("div");
+          card.className = "recovery-card";
+          card.innerHTML =
+            `<div class="recovery-title">Plan Upgrade Needed</div>` +
+            `<div class="recovery-desc">${escapeHtml(reason)}</div>`;
+          const actions = document.createElement("div");
+          actions.className = "recovery-actions";
+          const upBtn = document.createElement("button");
+          upBtn.type = "button";
+          upBtn.className = "recovery-btn primary";
+          upBtn.textContent = "View Plans";
+          upBtn.onclick = () => openUpgradeModal(reason, reqPlan);
+          actions.appendChild(upBtn);
+          card.appendChild(actions);
+          contentEl.innerHTML = "";
+          contentEl.appendChild(card);
+          chatScroll.scrollTop = chatScroll.scrollHeight;
+          showToast(reason, "error");
           return;
         }
         if (!res.ok) {
@@ -2655,6 +3186,14 @@
               bindCodeCopy(contentEl);
               renderFilesTray();
               refreshTurnActions();
+              renderFollowUps(pendingTurn, finalReply);
+              if (autoSpeak && finalReply) {
+                speakText(finalReply, () => {
+                  if (autoSpeak && !activeAbortController && typeof startVoiceListening === "function") {
+                    startVoiceListening();
+                  }
+                });
+              }
               await Promise.all([loadSessions(), loadBillingState()]);
             } else if (evt.type === "error") {
               throw new Error(evt.detail || "Streaming error");
@@ -2759,14 +3298,30 @@
     function openChatRowMenu(sessionObj, anchorEl) {
       closeHeaderMoreMenu();
       closeSettingsPopover();
+      closePlusMenu();
       activeRowSession = sessionObj;
+      const pinLbl = document.getElementById("row-menu-pin-label");
+      if (pinLbl) pinLbl.textContent = sessionObj.is_pinned ? "Unpin" : "Pin";
       const rect = anchorEl.getBoundingClientRect();
       chatRowMenu.classList.remove("hidden");
-      const top = Math.min(window.innerHeight - 170, Math.max(10, rect.bottom + 4));
+      const top = Math.min(window.innerHeight - 210, Math.max(10, rect.bottom + 4));
       const left = Math.min(window.innerWidth - 190, Math.max(10, rect.left - 140));
       chatRowMenu.style.top = `${top}px`;
       chatRowMenu.style.left = `${left}px`;
     }
+    document.getElementById("row-menu-pin").onclick = async () => {
+      const s = activeRowSession;
+      closeChatRowMenu();
+      if (!s) return;
+      const nextPin = !s.is_pinned;
+      await fetch(`/api/sessions/${s.session_id}/pin`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ pinned: nextPin }),
+      });
+      showToast(nextPin ? "Chat pinned to top" : "Chat unpinned", "success");
+      loadSessions();
+    };
     document.addEventListener("click", (e) => {
       if (!e.target.closest(".chat-row-menu") && !e.target.closest(".row-dots-btn")) {
         closeChatRowMenu();
@@ -2821,6 +3376,14 @@
         desc: "Surya AI only accesses the photos you select to analyze or edit inside your chat. Your gallery is never scanned in the background. You can change this anytime in Settings & help \u2192 Privacy & permissions.",
         label: "Photos & Gallery",
         sub: "Required to select photos for editing or vision questions.",
+      },
+      camera: {
+        storageKey: "surya_perm_camera",
+        icon: "\uD83D\uDCF7",
+        title: "Allow Surya AI to use your Camera?",
+        desc: "Used only while you take a photo to attach and send in Surya AI. Your camera is turned off immediately after capture or closing the modal. Change anytime in Settings & help \u2192 Privacy & permissions.",
+        label: "Camera",
+        sub: "Required to click and upload photos directly inside chat.",
       },
       files: {
         storageKey: "surya_perm_files",
@@ -2894,20 +3457,478 @@
       if (plusMenu) plusMenu.classList.add("hidden");
       if (plusMenuBtn) plusMenuBtn.setAttribute("aria-expanded", "false");
     }
+    function syncModeChipBar() {
+      const modeChip = document.getElementById("active-mode-chip");
+      const gemChip = document.getElementById("active-gem-chip");
+      const showMode = activeMode !== "chat";
+      const showGem = Boolean(activeGemId);
+      if (modeChip) modeChip.classList.toggle("hidden", !showMode);
+      if (gemChip) gemChip.classList.toggle("hidden", !showGem);
+      activeModeBar.classList.toggle("hidden", !(showMode || showGem));
+    }
     function setActiveMode(modeKey) {
       const next = SURYA_MODE_META[modeKey] ? modeKey : "chat";
       activeMode = next;
       const meta = SURYA_MODE_META[next];
       messageInput.placeholder = meta.placeholder;
-      if (next === "chat") {
-        activeModeBar.classList.add("hidden");
-      } else {
+      if (next !== "chat") {
         activeModeLabel.textContent = meta.label;
-        activeModeBar.classList.remove("hidden");
         showToast(`${meta.label} mode enabled`, "success");
       }
+      syncModeChipBar();
       closePlusMenu();
       messageInput.focus();
+    }
+    function setActiveGem(gemObj) {
+      if (!gemObj) {
+        activeGemId = "";
+        activeGemName = "";
+        syncModeChipBar();
+        return;
+      }
+      activeGemId = gemObj.gem_id;
+      activeGemName = gemObj.name;
+      const gemLbl = document.getElementById("active-gem-label");
+      if (gemLbl) gemLbl.textContent = gemObj.name;
+      if (gemObj.default_mode && gemObj.default_mode !== "chat") {
+        setActiveMode(gemObj.default_mode);
+      } else {
+        syncModeChipBar();
+      }
+      showToast(`Using Surya Agent: ${gemObj.name}`, "success");
+    }
+    document.getElementById("clear-gem-btn").onclick = () => setActiveGem(null);
+
+    // Custom Surya Agents (Gems) Modal
+    const gemsModal = document.getElementById("gems-modal");
+    async function loadGemsModal() {
+      const list = document.getElementById("gems-list");
+      list.innerHTML = `<div style="color:var(--muted); font-size:0.84rem;">Loading agents...</div>`;
+      try {
+        const res = await fetch("/api/gems");
+        if (res.status === 401) { showAuthScreen(); return; }
+        const data = await res.json();
+        const gems = Array.isArray(data.gems) ? data.gems : [];
+        list.innerHTML = gems.length ? "" : `<div style="color:var(--muted); font-size:0.86rem;">No custom agents yet. Create your first Surya Agent above!</div>`;
+        for (const g of gems) {
+          const row = document.createElement("div");
+          row.className = "app-row";
+          row.innerHTML =
+            `<div><div class="app-row-title">${escapeHtml(g.name)} <span class="cite-badge">${escapeHtml(g.default_mode)}</span></div>` +
+            `<div class="app-row-desc">${escapeHtml(g.description || g.instructions.slice(0, 90))}</div></div>`;
+          const actions = document.createElement("div");
+          actions.style.display = "flex";
+          actions.style.gap = "6px";
+          const useBtn = document.createElement("button");
+          useBtn.type = "button";
+          useBtn.className = "icon-sm";
+          useBtn.textContent = g.gem_id === activeGemId ? "Active" : "Use";
+          useBtn.onclick = () => {
+            setActiveGem(g);
+            gemsModal.classList.add("hidden");
+          };
+          const delBtn = document.createElement("button");
+          delBtn.type = "button";
+          delBtn.className = "icon-sm danger";
+          delBtn.textContent = "Delete";
+          delBtn.onclick = async () => {
+            await fetch(`/api/gems/${g.gem_id}`, { method: "DELETE" });
+            if (activeGemId === g.gem_id) setActiveGem(null);
+            loadGemsModal();
+          };
+          actions.append(useBtn, delBtn);
+          row.appendChild(actions);
+          list.appendChild(row);
+        }
+      } catch (err) {
+        list.innerHTML = `<div style="color:var(--danger); font-size:0.84rem;">Failed to load agents: ${escapeHtml(err.message || "Error")}</div>`;
+      }
+    }
+    document.getElementById("open-gems-btn").onclick = () => { gemsModal.classList.remove("hidden"); loadGemsModal(); };
+    document.getElementById("close-gems-btn").onclick = () => gemsModal.classList.add("hidden");
+    document.getElementById("create-gem-form").onsubmit = async (e) => {
+      e.preventDefault();
+      const payload = {
+        name: document.getElementById("gem-name-input").value.trim(),
+        description: document.getElementById("gem-desc-input").value.trim(),
+        instructions: document.getElementById("gem-instr-input").value.trim(),
+        default_mode: document.getElementById("gem-mode-select").value,
+      };
+      const res = await fetch("/api/gems", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(payload),
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        const msg = Array.isArray(data.detail)
+          ? data.detail.map((d) => d.msg || "Invalid field").join(" • ")
+          : (data.detail || "Could not create agent");
+        showToast(msg, "error");
+        return;
+      }
+      e.target.reset();
+      showToast(`Created Surya Agent: ${data.gem.name}`, "success");
+      loadGemsModal();
+    };
+
+    // Live Canvas Side-Panel (Markdown editor -> PDF Export)
+    const canvasPanel = document.getElementById("canvas-panel");
+    const canvasEditor = document.getElementById("canvas-editor");
+    const canvasPreview = document.getElementById("canvas-preview");
+    const canvasToggleBtn = document.getElementById("canvas-toggle-preview");
+    let canvasPreviewing = false;
+
+    function openCanvas(initialText = "", title = "") {
+      closeHeaderMoreMenu();
+      if (initialText) canvasEditor.value = initialText;
+      if (title) document.getElementById("canvas-title-input").value = title;
+      canvasPreviewing = false;
+      canvasEditor.classList.remove("hidden");
+      canvasPreview.classList.add("hidden");
+      canvasToggleBtn.textContent = "Preview";
+      canvasPanel.classList.remove("hidden");
+    }
+    document.getElementById("open-canvas-btn").onclick = () => openCanvas();
+    document.getElementById("close-canvas-btn").onclick = () => canvasPanel.classList.add("hidden");
+    canvasToggleBtn.onclick = () => {
+      canvasPreviewing = !canvasPreviewing;
+      if (canvasPreviewing) {
+        canvasPreview.innerHTML = renderMarkdown(canvasEditor.value || "*Nothing to preview yet.*");
+        bindCodeCopy(canvasPreview);
+        canvasEditor.classList.add("hidden");
+        canvasPreview.classList.remove("hidden");
+        canvasToggleBtn.textContent = "Edit";
+      } else {
+        canvasPreview.classList.add("hidden");
+        canvasEditor.classList.remove("hidden");
+        canvasToggleBtn.textContent = "Preview";
+      }
+    };
+    document.getElementById("canvas-copy-btn").onclick = async () => {
+      await navigator.clipboard.writeText(canvasEditor.value || "");
+      showToast("Canvas copied!", "success");
+    };
+    document.getElementById("canvas-export-pdf-btn").onclick = () => exportCanvasFormat("pdf");
+    document.getElementById("canvas-export-docx-btn").onclick = () => exportCanvasFormat("docx");
+    document.getElementById("canvas-export-html-btn").onclick = () => exportCanvasFormat("html");
+    const canvasWebIframe = document.getElementById("canvas-web-iframe");
+    document.getElementById("canvas-web-preview-btn").onclick = () => {
+      const showingWeb = !canvasWebIframe.classList.contains("hidden");
+      if (showingWeb) {
+        canvasWebIframe.classList.add("hidden");
+        canvasEditor.classList.remove("hidden");
+      } else {
+        let src = canvasEditor.value || "<p>Paste HTML/CSS/JS here to preview.</p>";
+        const htmlMatch = src.match(/```html\s*([\s\S]*?)```/i);
+        if (htmlMatch) src = htmlMatch[1];
+        canvasWebIframe.srcdoc = src;
+        canvasEditor.classList.add("hidden");
+        canvasPreview.classList.add("hidden");
+        canvasWebIframe.classList.remove("hidden");
+      }
+    };
+    async function exportCanvasFormat(fmt) {
+      const content = (canvasEditor.value || "").trim();
+      if (!content) { showToast("Write some content in Canvas first.", "error"); return; }
+      try {
+        const res = await fetch("/api/canvas/export", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            title: document.getElementById("canvas-title-input").value.trim() || "Surya AI Document",
+            filename: document.getElementById("canvas-filename-input").value.trim() || `surya_canvas.${fmt}`,
+            format: fmt,
+            content,
+          }),
+        });
+        const data = await res.json();
+        if (!res.ok) { showToast(data.detail || "Export failed", "error"); return; }
+        await triggerDirectDownload(data.file.download_url, data.file.filename);
+      } catch (err) {
+        showToast(`Export error: ${err.message || "Failed"}`, "error");
+      }
+    }
+
+    // Multi-language selector (AI replies + voice locale)
+    const LANG_LOCALES = {
+      en: "en-US", hi: "hi-IN", mr: "mr-IN", ta: "ta-IN", te: "te-IN",
+      gu: "gu-IN", bn: "bn-IN", es: "es-ES", fr: "fr-FR", de: "de-DE",
+    };
+    const langSelect = document.getElementById("lang-select");
+    if (langSelect) {
+      langSelect.value = activeLanguage;
+      langSelect.onchange = () => {
+        activeLanguage = langSelect.value || "en";
+        localStorage.setItem("surya_lang", activeLanguage);
+        showToast(`Language set to ${langSelect.options[langSelect.selectedIndex].text}`, "success");
+      };
+    }
+
+    // Follow-up suggestion chips
+    function renderFollowUps(turnEl, replyText) {
+      const old = turnEl.querySelector(".followups-bar");
+      if (old) old.remove();
+      const wrap = turnEl.querySelector(".ai-body-wrap");
+      if (!wrap) return;
+      let ideas = ["Summarize in 3 bullets", "Explain more simply", "Export this as a PDF"];
+      if (activeMode === "image" || /!\[[^\]]*\]\(\/api\/files\//.test(replyText)) {
+        ideas = ["Make the lighting brighter", "Try a cleaner minimalist background", "Generate a 16:9 banner version"];
+      } else if (activeMode === "deep_research") {
+        ideas = ["Put key findings in a comparison table", "List the top 3 risks & trade-offs", "Save this report as a PDF"];
+      }
+      const bar = document.createElement("div");
+      bar.className = "followups-bar";
+      ideas.forEach((txt) => {
+        const b = document.createElement("button");
+        b.type = "button";
+        b.className = "followup-chip";
+        b.textContent = txt;
+        b.onclick = () => sendMessage(false, txt);
+        bar.appendChild(b);
+      });
+      wrap.appendChild(bar);
+    }
+
+    // Before / After Image Compare Slider Modal
+    const compareModal = document.getElementById("compare-modal");
+    const compareSlider = document.getElementById("compare-slider");
+    const compareAfterImg = document.getElementById("compare-after-img");
+    function openCompareModal(beforeSrc, afterSrc) {
+      document.getElementById("compare-before-img").src = beforeSrc;
+      compareAfterImg.src = afterSrc;
+      compareSlider.value = "50";
+      compareAfterImg.style.clipPath = "inset(0 0 0 50%)";
+      compareModal.classList.remove("hidden");
+    }
+    compareSlider.oninput = () => {
+      compareAfterImg.style.clipPath = `inset(0 0 0 ${compareSlider.value}%)`;
+    };
+    document.getElementById("close-compare-btn").onclick = () => compareModal.classList.add("hidden");
+
+    // Prompt Templates Library
+    const SURYA_TEMPLATES = [
+      { title: "ATS Resume Review", desc: "Analyze my uploaded resume and suggest stronger bullets.", prompt: "Read my uploaded resume and give an ATS score, missing keywords, and improved bullet points.", mode: "chat" },
+      { title: "Updated Resume PDF", desc: "Update my uploaded resume and export a clean 1-page PDF.", prompt: "Read my uploaded resume, polish formatting, and generate an updated 1-page downloadable PDF.", mode: "pdf" },
+      { title: "Cover Letter", desc: "Write a crisp tailored cover letter.", prompt: "Write a concise, persuasive 3-paragraph cover letter tailored to a Software Engineer role.", mode: "chat" },
+      { title: "SQL Debugger", desc: "Fix and optimize a slow SQL query.", prompt: "Help me debug and optimize this SQL query with index recommendations:\n", mode: "chat" },
+      { title: "Deep Research Brief", desc: "Research a topic with sources and comparison table.", prompt: "Compare the top 3 cloud PostgreSQL free tiers in 2026 with limits, pricing, and citations.", mode: "deep_research" },
+      { title: "LinkedIn Headshot Prompt", desc: "Turn my attached photo into a polished LinkedIn portrait.", prompt: "Keep my exact face and turn this into a professional LinkedIn headshot with a navy blazer, white shirt, and blurred office background.", mode: "image" },
+      { title: "7-Day Study Plan", desc: "Build a focused day-by-day learning roadmap.", prompt: "Create a practical 7-day study plan with daily exercises for Python FastAPI.", mode: "learning" },
+    ];
+    const templatesModal = document.getElementById("templates-modal");
+    const templatesList = document.getElementById("templates-list");
+    document.getElementById("plus-open-templates").onclick = () => {
+      closePlusMenu();
+      templatesList.innerHTML = "";
+      SURYA_TEMPLATES.forEach((tpl) => {
+        const row = document.createElement("div");
+        row.className = "app-row";
+        row.style.cursor = "pointer";
+        row.innerHTML = `<div><div class="app-row-title">${escapeHtml(tpl.title)}</div><div class="app-row-desc">${escapeHtml(tpl.desc)}</div></div><span class="cite-badge">${escapeHtml(tpl.mode)}</span>`;
+        row.onclick = () => {
+          setActiveMode(tpl.mode);
+          messageInput.value = tpl.prompt;
+          templatesModal.classList.add("hidden");
+          messageInput.focus();
+        };
+        templatesList.appendChild(row);
+      });
+      templatesModal.classList.remove("hidden");
+    };
+    document.getElementById("close-templates-btn").onclick = () => templatesModal.classList.add("hidden");
+
+    // Projects (Workspaces / Chat Folders)
+    const projectsModal = document.getElementById("projects-modal");
+    async function loadProjectsModal() {
+      const list = document.getElementById("projects-list");
+      const res = await fetch("/api/projects");
+      if (!res.ok) return;
+      const data = await res.json();
+      const projects = data.projects || [];
+      list.innerHTML = "";
+      const allRow = document.createElement("div");
+      allRow.className = "app-row";
+      allRow.innerHTML = `<div><div class="app-row-title">All chats</div><div class="app-row-desc">Show conversations from every folder</div></div>`;
+      const allBtn = document.createElement("button");
+      allBtn.type = "button";
+      allBtn.className = "icon-sm";
+      allBtn.textContent = activeProjectId ? "Show" : "Active";
+      allBtn.onclick = () => { activeProjectId = ""; loadSessions(); projectsModal.classList.add("hidden"); };
+      allRow.appendChild(allBtn);
+      list.appendChild(allRow);
+      for (const p of projects) {
+        const row = document.createElement("div");
+        row.className = "app-row";
+        row.innerHTML = `<div><div class="app-row-title">${escapeHtml(p.name)}</div><div class="app-row-desc">${escapeHtml(p.description || "Chat folder")}</div></div>`;
+        const actions = document.createElement("div");
+        actions.style.display = "flex";
+        actions.style.gap = "6px";
+        const fBtn = document.createElement("button");
+        fBtn.type = "button";
+        fBtn.className = "icon-sm";
+        fBtn.textContent = activeProjectId === p.project_id ? "Active" : "Filter";
+        fBtn.onclick = () => { activeProjectId = p.project_id; loadSessions(); projectsModal.classList.add("hidden"); };
+        if (currentSessionId) {
+          const addBtn = document.createElement("button");
+          addBtn.type = "button";
+          addBtn.className = "icon-sm";
+          addBtn.textContent = "+ Current";
+          addBtn.onclick = async () => {
+            await fetch(`/api/sessions/${currentSessionId}/project`, {
+              method: "PATCH",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify({ project_id: p.project_id }),
+            });
+            showToast(`Moved chat to ${p.name}`, "success");
+          };
+          actions.appendChild(addBtn);
+        }
+        const delBtn = document.createElement("button");
+        delBtn.type = "button";
+        delBtn.className = "icon-sm danger";
+        delBtn.textContent = "Delete";
+        delBtn.onclick = async () => {
+          await fetch(`/api/projects/${p.project_id}`, { method: "DELETE" });
+          if (activeProjectId === p.project_id) activeProjectId = "";
+          loadProjectsModal();
+          loadSessions();
+        };
+        actions.append(fBtn, delBtn);
+        row.appendChild(actions);
+        list.appendChild(row);
+      }
+    }
+    document.getElementById("open-projects-btn").onclick = () => { projectsModal.classList.remove("hidden"); loadProjectsModal(); };
+    document.getElementById("close-projects-btn").onclick = () => projectsModal.classList.add("hidden");
+    document.getElementById("create-project-form").onsubmit = async (e) => {
+      e.preventDefault();
+      const name = document.getElementById("project-name-input").value.trim();
+      if (!name) return;
+      await fetch("/api/projects", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ name }),
+      });
+      e.target.reset();
+      loadProjectsModal();
+    };
+
+    // Reminders & Study Goals
+    const remindersModal = document.getElementById("reminders-modal");
+    async function loadRemindersModal() {
+      const list = document.getElementById("reminders-list");
+      const res = await fetch("/api/reminders");
+      if (!res.ok) return;
+      const data = await res.json();
+      const items = data.reminders || [];
+      list.innerHTML = items.length ? "" : `<div style="color:var(--muted); font-size:0.85rem;">No reminders saved yet.</div>`;
+      for (const r of items) {
+        const row = document.createElement("div");
+        row.className = "app-row";
+        row.innerHTML = `<div><div class="app-row-title" style="${r.done ? "text-decoration:line-through; opacity:0.6;" : ""}">${escapeHtml(r.title)}</div><div class="app-row-desc">${escapeHtml(r.due_at || "No due date")}</div></div>`;
+        const actions = document.createElement("div");
+        actions.style.display = "flex";
+        actions.style.gap = "6px";
+        const doneBtn = document.createElement("button");
+        doneBtn.type = "button";
+        doneBtn.className = "icon-sm";
+        doneBtn.textContent = r.done ? "Undo" : "Done";
+        doneBtn.onclick = async () => {
+          await fetch(`/api/reminders/${r.reminder_id}`, {
+            method: "PATCH",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ done: !r.done }),
+          });
+          loadRemindersModal();
+        };
+        const delBtn = document.createElement("button");
+        delBtn.type = "button";
+        delBtn.className = "icon-sm danger";
+        delBtn.textContent = "Delete";
+        delBtn.onclick = async () => {
+          await fetch(`/api/reminders/${r.reminder_id}`, { method: "DELETE" });
+          loadRemindersModal();
+        };
+        actions.append(doneBtn, delBtn);
+        row.appendChild(actions);
+        list.appendChild(row);
+      }
+    }
+    document.getElementById("open-reminders-btn").onclick = () => { closeSettingsPopover(); remindersModal.classList.remove("hidden"); loadRemindersModal(); };
+    document.getElementById("close-reminders-btn").onclick = () => remindersModal.classList.add("hidden");
+    document.getElementById("create-reminder-form").onsubmit = async (e) => {
+      e.preventDefault();
+      const title = document.getElementById("reminder-title-input").value.trim();
+      const due_at = document.getElementById("reminder-due-input").value.trim();
+      if (!title) return;
+      await fetch("/api/reminders", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ title, due_at }),
+      });
+      e.target.reset();
+      loadRemindersModal();
+    };
+
+    // Delete Account (Self-Service Privacy)
+    document.getElementById("delete-account-btn").onclick = async () => {
+      if (!confirm("Permanently delete your Surya AI account and ALL your chats, documents, and generated files? This cannot be undone.")) return;
+      const res = await fetch("/api/auth/account", { method: "DELETE" });
+      if (!res.ok) { showToast("Could not delete account.", "error"); return; }
+      localStorage.removeItem("surya_last_session_id");
+      permsModal.classList.add("hidden");
+      showAuthScreen("Your account and all data have been permanently deleted.");
+    };
+
+    // Drag-and-Drop files onto chat & Clipboard Paste (Ctrl+V) images
+    const mainChatPane = document.querySelector("main");
+    if (mainChatPane) {
+      mainChatPane.addEventListener("dragover", (e) => { e.preventDefault(); mainChatPane.classList.add("drop-active"); });
+      mainChatPane.addEventListener("dragleave", () => mainChatPane.classList.remove("drop-active"));
+      mainChatPane.addEventListener("drop", (e) => {
+        e.preventDefault();
+        mainChatPane.classList.remove("drop-active");
+        const file = e.dataTransfer?.files?.[0];
+        if (!file) return;
+        if (file.type && file.type.startsWith("image/")) {
+          const reader = new FileReader();
+          reader.onload = () => {
+            const [, b64] = String(reader.result || "").split(",", 2);
+            if (b64) { pendingImages.push({ name: file.name, mime_type: file.type, data: b64 }); renderAttachmentChips(); showToast(`Attached ${file.name}`, "success"); }
+          };
+          reader.readAsDataURL(file);
+        } else {
+          const dt = new DataTransfer();
+          dt.items.add(file);
+          docUploadInput.files = dt.files;
+          docUploadInput.dispatchEvent(new Event("change"));
+        }
+      });
+    }
+    messageInput.addEventListener("paste", (e) => {
+      const items = e.clipboardData?.items || [];
+      for (const item of items) {
+        if (item.type && item.type.startsWith("image/")) {
+          const file = item.getAsFile();
+          if (!file) continue;
+          const reader = new FileReader();
+          reader.onload = () => {
+            const [, b64] = String(reader.result || "").split(",", 2);
+            if (b64) {
+              pendingImages.push({ name: `pasted_${Date.now()}.png`, mime_type: file.type || "image/png", data: b64 });
+              renderAttachmentChips();
+              showToast("Image pasted from clipboard!", "success");
+            }
+          };
+          reader.readAsDataURL(file);
+        }
+      }
+    });
+
+    // Register PWA Service Worker
+    if ("serviceWorker" in navigator) {
+      navigator.serviceWorker.register("/sw.js").catch(() => {});
     }
     if (plusMenuBtn && plusMenu) {
       plusMenuBtn.onclick = (e) => {
@@ -2933,6 +3954,85 @@
 
     const docUploadInput = document.getElementById("doc-upload-input");
     const imgUploadInput = document.getElementById("img-upload-input");
+    const cameraUploadInput = document.getElementById("camera-upload-input");
+    const cameraModal = document.getElementById("camera-modal");
+    const cameraVideo = document.getElementById("camera-video");
+    const cameraCanvas = document.getElementById("camera-canvas");
+    let activeCameraStream = null;
+    let cameraFacingMode = "environment";
+
+    function stopCameraStream() {
+      if (activeCameraStream) {
+        activeCameraStream.getTracks().forEach((t) => t.stop());
+        activeCameraStream = null;
+      }
+      if (cameraVideo) cameraVideo.srcObject = null;
+    }
+    async function startCameraModal() {
+      if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+        cameraUploadInput.click();
+        return;
+      }
+      stopCameraStream();
+      try {
+        activeCameraStream = await navigator.mediaDevices.getUserMedia({
+          video: { facingMode: { ideal: cameraFacingMode } },
+          audio: false,
+        });
+        cameraVideo.srcObject = activeCameraStream;
+        cameraModal.classList.remove("hidden");
+      } catch (err) {
+        stopCameraStream();
+        showToast("Live camera unavailable — opening device camera picker.", "error");
+        cameraUploadInput.click();
+      }
+    }
+    document.getElementById("close-camera-btn").onclick = () => {
+      stopCameraStream();
+      cameraModal.classList.add("hidden");
+    };
+    document.getElementById("camera-flip-btn").onclick = () => {
+      cameraFacingMode = cameraFacingMode === "environment" ? "user" : "environment";
+      startCameraModal();
+    };
+    document.getElementById("camera-capture-btn").onclick = () => {
+      const vw = cameraVideo.videoWidth || 1024;
+      const vh = cameraVideo.videoHeight || 768;
+      cameraCanvas.width = vw;
+      cameraCanvas.height = vh;
+      const ctx = cameraCanvas.getContext("2d");
+      ctx.drawImage(cameraVideo, 0, 0, vw, vh);
+      const dataUrl = cameraCanvas.toDataURL("image/jpeg", 0.9);
+      const [, b64] = dataUrl.split(",", 2);
+      if (b64) {
+        pendingImages.push({
+          name: `camera_${Date.now()}.jpg`,
+          mime_type: "image/jpeg",
+          data: b64,
+        });
+        renderAttachmentChips();
+        showToast("Photo captured and attached!", "success");
+      }
+      stopCameraStream();
+      cameraModal.classList.add("hidden");
+    };
+    cameraUploadInput.onchange = () => {
+      const file = cameraUploadInput.files[0];
+      cameraUploadInput.value = "";
+      if (!file) return;
+      const reader = new FileReader();
+      reader.onload = () => {
+        const result = String(reader.result || "");
+        const [, b64] = result.split(",", 2);
+        if (b64) {
+          pendingImages.push({ name: file.name || "camera_photo.jpg", mime_type: file.type || "image/jpeg", data: b64 });
+          renderAttachmentChips();
+          showToast("Photo attached!", "success");
+        }
+      };
+      reader.readAsDataURL(file);
+    };
+
     document.getElementById("plus-upload-files").onclick = () => {
       closePlusMenu();
       requestPermission("files", () => docUploadInput.click());
@@ -2940,6 +4040,10 @@
     document.getElementById("plus-upload-photos").onclick = () => {
       closePlusMenu();
       requestPermission("gallery", () => imgUploadInput.click());
+    };
+    document.getElementById("plus-take-photo").onclick = () => {
+      closePlusMenu();
+      requestPermission("camera", () => startCameraModal());
     };
     document.getElementById("modal-upload-doc-btn").onclick = () => requestPermission("files", () => docUploadInput.click());
 
@@ -3053,31 +4157,215 @@
       reader.readAsDataURL(file);
     };
 
-    // Voice Mic (Web Speech API)
+    // Voice Mic & Hands-Free Conversation with Barge-In Interruption (Web Speech API)
     const micBtn = document.getElementById("mic-btn");
     const SpeechRec = window.SpeechRecognition || window.webkitSpeechRecognition;
     if (!SpeechRec) {
       micBtn.classList.add("hidden");
     } else {
       const rec = new SpeechRec();
-      rec.lang = "en-US";
-      rec.interimResults = false;
+      rec.interimResults = true;
+      rec.maxAlternatives = 1;
       let listening = false;
-      micBtn.onclick = () => {
-        if (listening) { rec.stop(); return; }
+      let bargeInMode = false;
+      let bargeRestartTimer = null;
+
+      function clearBargeTimer() {
+        if (bargeRestartTimer) { clearTimeout(bargeRestartTimer); bargeRestartTimer = null; }
+      }
+
+      startVoiceListening = () => {
+        clearBargeTimer();
+        if (activeAbortController) return;
+        if (listening) {
+          bargeInMode = false;
+          stopSpeaking();
+          return;
+        }
         requestPermission("mic", () => {
-          listening = true;
-          micBtn.classList.add("recording");
-          rec.start();
+          bargeInMode = false;
+          stopSpeaking();
+          rec.lang = LANG_LOCALES[activeLanguage] || "en-US";
+          try {
+            listening = true;
+            micBtn.classList.add("recording");
+            rec.start();
+          } catch (err) {
+            listening = false;
+            micBtn.classList.remove("recording");
+          }
         });
       };
+
+      // Web Audio API echo-cancelled VAD barge-in monitor (works reliably in Chrome/Edge during TTS)
+      let vadStream = null;
+      let vadCtx = null;
+      let vadRaf = null;
+      let vadActive = false;
+
+      stopBargeInListening = () => {
+        vadActive = false;
+        clearBargeTimer();
+        bargeInMode = false;
+        if (vadRaf) { cancelAnimationFrame(vadRaf); vadRaf = null; }
+        if (vadStream) {
+          vadStream.getTracks().forEach((t) => { try { t.stop(); } catch {} });
+          vadStream = null;
+        }
+        if (vadCtx) {
+          try { vadCtx.close(); } catch {}
+          vadCtx = null;
+        }
+      };
+
+      // Starts mic energy detection while assistant is speaking so the user can interrupt mid-sentence
+      startBargeInListening = async () => {
+        clearBargeTimer();
+        if (!autoSpeak || activeAbortController || vadActive || listening) return;
+        if (!hasPermission("mic") || !navigator.mediaDevices?.getUserMedia) return;
+        vadActive = true;
+        bargeInMode = true;
+        try {
+          vadStream = await navigator.mediaDevices.getUserMedia({
+            audio: {
+              echoCancellation: true,
+              noiseSuppression: true,
+              autoGainControl: true,
+            },
+          });
+          if (!vadActive || !autoSpeak) { stopBargeInListening(); return; }
+          const AudioCtx = window.AudioContext || window.webkitAudioContext;
+          vadCtx = new AudioCtx();
+          const source = vadCtx.createMediaStreamSource(vadStream);
+          const analyser = vadCtx.createAnalyser();
+          analyser.fftSize = 512;
+          source.connect(analyser);
+          const samples = new Uint8Array(analyser.frequencyBinCount);
+
+          const startedAt = performance.now();
+          let noiseFloor = 0.015;
+          let hitFrames = 0;
+
+          const tick = () => {
+            if (!vadActive || !autoSpeak) return;
+            if (!("speechSynthesis" in window) || !window.speechSynthesis.speaking) {
+              stopBargeInListening();
+              return;
+            }
+            analyser.getByteTimeDomainData(samples);
+            let sumSq = 0;
+            for (let i = 0; i < samples.length; i++) {
+              const norm = (samples[i] - 128) / 128;
+              sumSq += norm * norm;
+            }
+            const rms = Math.sqrt(sumSq / samples.length);
+            const elapsed = performance.now() - startedAt;
+
+            // Brief 450ms warmup to learn room/speaker baseline so AI's own voice doesn't self-interrupt
+            if (elapsed < 450) {
+              noiseFloor = Math.max(noiseFloor * 0.85 + rms * 0.15, rms * 0.7);
+            } else {
+              const threshold = Math.max(0.055, noiseFloor * 2.6);
+              if (rms > threshold) {
+                hitFrames += 1;
+              } else {
+                hitFrames = Math.max(0, hitFrames - 1);
+                noiseFloor = noiseFloor * 0.98 + rms * 0.02;
+              }
+              if (hitFrames >= 4) {
+                // Real user voice detected mid-speech -> stop assistant immediately and listen first!
+                stopBargeInListening();
+                stopSpeaking();
+                showToast("Listening to you...", "success");
+                setTimeout(() => {
+                  if (autoSpeak && !activeAbortController && !listening) {
+                    startVoiceListening();
+                  }
+                }, 80);
+                return;
+              }
+            }
+            vadRaf = requestAnimationFrame(tick);
+          };
+          vadRaf = requestAnimationFrame(tick);
+        } catch {
+          stopBargeInListening();
+        }
+      };
+
+      stopVoiceListening = () => {
+        clearBargeTimer();
+        bargeInMode = false;
+        if (!listening) return;
+        try { rec.stop(); } catch {}
+        listening = false;
+        micBtn.classList.remove("recording");
+      };
+
+      micBtn.onclick = () => {
+        if (listening) { stopVoiceListening(); return; }
+        startVoiceListening();
+      };
       rec.onresult = (e) => {
-        const transcript = e.results[0][0].transcript;
-        messageInput.value = (messageInput.value ? messageInput.value + " " : "") + transcript;
+        let interim = "";
+        let finalText = "";
+        for (let i = e.resultIndex; i < e.results.length; i++) {
+          const chunk = (e.results[i]?.[0]?.transcript || "").trim();
+          if (!chunk) continue;
+          if (e.results[i].isFinal) finalText += (finalText ? " " : "") + chunk;
+          else interim += (interim ? " " : "") + chunk;
+        }
+        const heard = (finalText || interim).trim();
+        if (heard.length < 2) return;
+
+        // User spoke while assistant was speaking -> immediately stop assistant and listen
+        if (bargeInMode || ("speechSynthesis" in window && window.speechSynthesis.speaking)) {
+          bargeInMode = false;
+          clearBargeTimer();
+          stopSpeaking();
+          showToast("Stopped — listening to you...", "success");
+        }
+
+        if (!finalText) return;
+        messageInput.value = (messageInput.value ? messageInput.value + " " : "") + finalText;
+        if (autoSpeak) {
+          stopVoiceListening();
+          sendMessage();
+        }
+      };
+      rec.onerror = (e) => {
+        listening = false;
+        micBtn.classList.remove("recording");
+        const code = e.error || "";
+        // Stay silent on normal no-speech timeouts while waiting for a barge-in
+        if (bargeInMode && (code === "no-speech" || code === "aborted")) return;
+        if (code === "not-allowed" || code === "service-not-allowed") {
+          bargeInMode = false;
+          showToast("Microphone permission is blocked in your browser settings.", "error");
+        } else if (code === "no-speech") {
+          showToast("No speech detected — tap Mic and try speaking again.", "error");
+        } else if (code && code !== "aborted") {
+          showToast(`Voice error: ${code}`, "error");
+        }
       };
       rec.onend = () => {
         listening = false;
         micBtn.classList.remove("recording");
+        // Keep barge-in listening alive across long spoken replies
+        if (
+          autoSpeak &&
+          bargeInMode &&
+          !activeAbortController &&
+          "speechSynthesis" in window &&
+          window.speechSynthesis.speaking
+        ) {
+          clearBargeTimer();
+          bargeRestartTimer = setTimeout(() => {
+            if (autoSpeak && bargeInMode && "speechSynthesis" in window && window.speechSynthesis.speaking) {
+              startBargeInListening();
+            }
+          }, 250);
+        }
       };
     }
 
@@ -3397,12 +4685,90 @@
         list.appendChild(row);
       }
     }
+    async function load2faStatus() {
+      const statusEl = document.getElementById("totp-status-text");
+      const setupBtn = document.getElementById("totp-setup-btn");
+      const setupPanel = document.getElementById("totp-setup-panel");
+      const disablePanel = document.getElementById("totp-disable-panel");
+      if (!statusEl) return;
+      try {
+        const res = await fetch("/api/auth/2fa/status");
+        if (!res.ok) return;
+        const data = await res.json();
+        const on = Boolean(data.totp_enabled);
+        statusEl.textContent = on ? "Enabled — authenticator code required on login." : "Disabled — add an extra layer of protection.";
+        setupBtn.classList.toggle("hidden", on);
+        setupPanel.classList.add("hidden");
+        disablePanel.classList.toggle("hidden", !on);
+      } catch {}
+    }
+
+    document.getElementById("totp-setup-btn").onclick = async () => {
+      const res = await fetch("/api/auth/2fa/setup", { method: "POST" });
+      const data = await res.json();
+      if (!res.ok) { showToast(data.detail || "Could not start 2FA setup.", "error"); return; }
+      document.getElementById("totp-secret-display").textContent = data.secret;
+      document.getElementById("totp-verify-input").value = "";
+      document.getElementById("totp-setup-panel").classList.remove("hidden");
+    };
+
+    document.getElementById("totp-enable-btn").onclick = async () => {
+      const code = document.getElementById("totp-verify-input").value.trim();
+      const res = await fetch("/api/auth/2fa/enable", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ code }),
+      });
+      const data = await res.json();
+      if (!res.ok) { showToast(data.detail || "Invalid 2FA code.", "error"); return; }
+      showToast("Two-factor authentication enabled!", "success");
+      load2faStatus();
+    };
+
+    document.getElementById("totp-disable-btn").onclick = async () => {
+      const val = document.getElementById("totp-disable-input").value.trim();
+      if (!val) { showToast("Enter your password or 6-digit code.", "error"); return; }
+      const isCode = /^\d{6}$/.test(val);
+      const res = await fetch("/api/auth/2fa/disable", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(isCode ? { code: val } : { password: val }),
+      });
+      const data = await res.json();
+      if (!res.ok) { showToast(data.detail || "Could not disable 2FA.", "error"); return; }
+      document.getElementById("totp-disable-input").value = "";
+      showToast("Two-factor authentication disabled.", "success");
+      load2faStatus();
+    };
+
     document.getElementById("open-perms-btn").onclick = () => {
       closeSettingsPopover();
       loadPermsModal();
+      load2faStatus();
       permsModal.classList.remove("hidden");
     };
     document.getElementById("close-perms-btn").onclick = () => permsModal.classList.add("hidden");
+    document.getElementById("export-my-data-btn").onclick = async () => {
+      const res = await fetch("/api/auth/export-data");
+      if (!res.ok) { showToast("Could not export data.", "error"); return; }
+      const data = await res.json();
+      const blob = new Blob([JSON.stringify(data, null, 2)], { type: "application/json" });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = "surya-ai-my-data.json";
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      setTimeout(() => URL.revokeObjectURL(url), 2000);
+      showToast("Exported your Surya AI data!", "success");
+    };
+    document.getElementById("logout-all-btn").onclick = async () => {
+      await fetch("/api/auth/logout-all", { method: "POST" });
+      localStorage.removeItem("surya_last_session_id");
+      permsModal.classList.add("hidden");
+      showAuthScreen("All devices signed out. Please log in again.");
+    };
 
     // Help & Policies Modal
     const helpModal = document.getElementById("help-modal");
@@ -3431,8 +4797,8 @@
       currentSessionId = null;
       appView.classList.add("hidden");
       authView.classList.remove("hidden");
-      const preferredTab = localStorage.getItem("surya_has_account") ? "login" : "signup";
-      switchAuthTab(preferredTab, Boolean(message));
+      // Always show Sign Up first when opening the app; users can switch to Log In via the tab
+      switchAuthTab("signup", Boolean(message));
       if (message) showAuthAlert(message, "error");
     }
 
@@ -3547,7 +4913,7 @@
           <div>
             <h4>${escapeHtml(m.display_name)}</h4>
             <div class="plan-price">${priceLabel}</div>
-            <div class="plan-desc">${escapeHtml(m.tagline)}${m.allow_vision ? "<br/><br/>Vision enabled" : ""}</div>
+            <div class="plan-desc">${escapeHtml(m.tagline)}<br/><br/>Images: ${m.daily_image_limit || 20}/day${m.allow_vision ? " &bull; Vision enabled" : ""}</div>
           </div>
         `;
         const btn = document.createElement("button");
@@ -3690,6 +5056,70 @@
       }
     }
     const openAdminModal = () => { adminModal.classList.remove("hidden"); loadAdminDashboard(); };
+    const adminTabUsersBtn = document.getElementById("admin-tab-users");
+    const adminTabOrdersBtn = document.getElementById("admin-tab-orders");
+    const adminTabAnalyticsBtn = document.getElementById("admin-tab-analytics");
+    const adminAnalyticsPanel = document.getElementById("admin-analytics-panel");
+
+    function renderSvgBarChart(title, points, key, color, suffix = "") {
+      const maxVal = Math.max(1, ...points.map((p) => Number(p[key] || 0)));
+      const total = points.reduce((s, p) => s + Number(p[key] || 0), 0);
+      const barW = 24;
+      const gap = 8;
+      const w = points.length * (barW + gap) + 8;
+      const h = 92;
+      const bars = points.map((p, idx) => {
+        const val = Number(p[key] || 0);
+        const bh = Math.max(val > 0 ? 4 : 1, Math.round((val / maxVal) * 62));
+        const x = 4 + idx * (barW + gap);
+        const y = 70 - bh;
+        return (
+          `<rect x="${x}" y="${y}" width="${barW}" height="${bh}" rx="4" fill="${color}" opacity="${val > 0 ? 0.92 : 0.25}">` +
+          `<title>${escapeHtml(p.date)}: ${val}${suffix}</title></rect>` +
+          `<text x="${x + barW / 2}" y="86" text-anchor="middle" fill="#94a3b8" font-size="8">${escapeHtml(p.label)}</text>`
+        );
+      }).join("");
+      return (
+        `<div class="chart-box">` +
+        `<div class="chart-title"><span>${escapeHtml(title)}</span><span>${escapeHtml(String(total))}${escapeHtml(suffix)}</span></div>` +
+        `<svg viewBox="0 0 ${w} ${h}" width="100%" height="${h}">${bars}</svg>` +
+        `</div>`
+      );
+    }
+
+    async function loadAdminAnalytics() {
+      adminAnalyticsPanel.innerHTML = `<div style="color:var(--muted); font-size:0.84rem;">Loading analytics...</div>`;
+      const res = await fetch("/api/admin/analytics");
+      if (!res.ok) {
+        adminAnalyticsPanel.innerHTML = `<div style="color:var(--danger); font-size:0.84rem;">Failed to load analytics.</div>`;
+        return;
+      }
+      const data = await res.json();
+      const days = data.days || [];
+      const modes = data.modes || {};
+      const modeRows = Object.entries(modes)
+        .sort((a, b) => b[1] - a[1])
+        .map(([m, c]) => `<span class="cite-badge">${escapeHtml(m)}: ${c}</span>`)
+        .join(" ") || `<span style="color:var(--muted); font-size:0.82rem;">No mode data yet.</span>`;
+      adminAnalyticsPanel.innerHTML =
+        renderSvgBarChart("Messages (last 14 days)", days, "messages", "#60a5fa") +
+        renderSvgBarChart("Images generated (last 14 days)", days, "images", "#a78bfa") +
+        renderSvgBarChart("Revenue INR (last 14 days)", days, "revenue_inr", "#34d399", " INR") +
+        `<div class="chart-box"><div class="chart-title"><span>Mode usage</span></div><div style="display:flex; flex-wrap:wrap; gap:6px;">${modeRows}</div></div>`;
+    }
+
+    function switchAdminTab(tab) {
+      adminTabUsersBtn.classList.toggle("active", tab === "users");
+      adminTabOrdersBtn.classList.toggle("active", tab === "orders");
+      if (adminTabAnalyticsBtn) adminTabAnalyticsBtn.classList.toggle("active", tab === "analytics");
+      adminUsersList.classList.toggle("hidden", tab !== "users");
+      adminOrdersList.classList.toggle("hidden", tab !== "orders");
+      if (adminAnalyticsPanel) adminAnalyticsPanel.classList.toggle("hidden", tab !== "analytics");
+      if (tab === "analytics") loadAdminAnalytics();
+    }
+    if (adminTabUsersBtn) adminTabUsersBtn.onclick = () => switchAdminTab("users");
+    if (adminTabOrdersBtn) adminTabOrdersBtn.onclick = () => switchAdminTab("orders");
+    if (adminTabAnalyticsBtn) adminTabAnalyticsBtn.onclick = () => switchAdminTab("analytics");
     document.getElementById("open-admin-btn").onclick = () => { closeSettingsPopover(); openAdminModal(); };
     document.getElementById("header-admin-btn").onclick = () => { closeHeaderMoreMenu(); openAdminModal(); };
     document.getElementById("close-admin-btn").onclick = () => adminModal.classList.add("hidden");
@@ -3780,11 +5210,18 @@
           body: JSON.stringify({
             email: document.getElementById("login-email").value.trim(),
             password: document.getElementById("login-password").value,
+            totp_code: document.getElementById("login-totp").value.trim(),
           }),
         });
         const data = await res.json();
+        if (res.status === 403 && data.code === "TOTP_REQUIRED") {
+          document.getElementById("login-totp-wrap").classList.remove("hidden");
+          document.getElementById("login-totp").focus();
+          throw new Error(data.detail || "Enter your 6-digit authenticator code.");
+        }
         if (!res.ok) throw new Error(data.detail || "Login failed.");
         localStorage.setItem("surya_has_account", "1");
+        document.getElementById("login-totp-wrap").classList.add("hidden");
         loginForm.reset();
         await showAppScreen(data.user);
       } catch (err) {

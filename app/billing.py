@@ -83,6 +83,7 @@ class BillingStore:
                 "expires_at": "",
                 "is_expired": False,
                 "message_limit": self.settings.free_message_limit,
+                "daily_image_limit": self.settings.daily_image_limit,
             }
 
         plan_id = row["plan_id"]
@@ -98,10 +99,12 @@ class BillingStore:
                     "expires_at": expires_at,
                     "is_expired": True,
                     "message_limit": self.settings.free_message_limit,
+                    "daily_image_limit": self.settings.daily_image_limit,
                 }
 
         spec = SURYA_MODELS.get(plan_id, SURYA_MODELS["surya-mini"])
         limit = self.settings.free_message_limit if spec.tier == "free" else spec.monthly_message_limit
+        img_limit = self.settings.daily_image_limit if spec.tier == "free" else spec.daily_image_limit
         return {
             "plan_id": spec.model_id,
             "display_name": spec.display_name,
@@ -109,6 +112,7 @@ class BillingStore:
             "expires_at": expires_at,
             "is_expired": False,
             "message_limit": limit,
+            "daily_image_limit": img_limit,
         }
 
     def check_chat_access(
@@ -355,6 +359,18 @@ class BillingStore:
             "active_paid_subscriptions": int(active_subs["cnt"]) if active_subs else 0,
             "recent_orders": orders,
         }
+
+    def get_daily_revenue_inr(self) -> dict[str, float]:
+        rows = self.db.fetchall(
+            "SELECT amount_paise, paid_at, created_at FROM payment_orders WHERE status = 'paid'"
+        )
+        totals: dict[str, float] = {}
+        for r in rows:
+            stamp = str(r.get("paid_at") or r.get("created_at") or "")
+            day = stamp[:10]
+            if len(day) == 10:
+                totals[day] = round(totals.get(day, 0.0) + float(r.get("amount_paise") or 0) / 100.0, 2)
+        return totals
 
     def close(self) -> None:
         self.db.close()

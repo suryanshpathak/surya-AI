@@ -1,0 +1,17 @@
+{
+  "name": "Surya AI",
+  "short_name": "Surya AI",
+  "description": "Personal AI assistant with Document RAG, PDF & Image studio, Deep Research, and voice.",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#0e1117",
+  "theme_color": "#0e1117",
+  "icons": [
+    {
+      "src": "data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 192 192'%3E%3Crect width='192' height='192' rx='40' fill='%230e1117'/%3E%3Ccircle cx='96' cy='96' r='70' fill='none' stroke='%2360a5fa' stroke-width='10'/%3E%3Ctext x='96' y='120' font-family='Arial' font-size='88' font-weight='bold' text-anchor='middle' fill='%23fbbf24'%3ES%3C/text%3E%3C/svg%3E",
+      "sizes": "192x192",
+      "type": "image/svg+xml",
+      "purpose": "any maskable"
+    }
+  ]
+}

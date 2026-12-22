@@ -7,10 +7,11 @@ import re
 import socket
 import subprocess
 import sys
+import tempfile
 from datetime import datetime
 from pathlib import Path
 from typing import Any
-from urllib.parse import urlparse
+from urllib.parse import urljoin, urlparse
 
 import httpx
 from bs4 import BeautifulSoup
@@ -345,11 +346,28 @@ def web_search(query: str) -> str:
 @tool
 def fetch_webpage(url: str) -> str:
     """Fetch and extract readable text from a public http/https webpage URL."""
-    if not _is_public_http_url(url):
+    current_url = (url or "").strip()
+    if not _is_public_http_url(current_url):
         return "Blocked URL: only public http/https URLs are allowed."
     try:
-        with httpx.Client(timeout=10.0, follow_redirects=True) as client:
-            resp = client.get(url, headers={"User-Agent": "SuryaAI/1.0"})
+        with httpx.Client(timeout=10.0, follow_redirects=False) as client:
+            resp = None
+            for _ in range(4):
+                resp = client.get(current_url, headers={"User-Agent": "SuryaAI/1.0"})
+                if resp.status_code in {301, 302, 303, 307, 308}:
+                    loc = resp.headers.get("Location", "").strip()
+                    if not loc:
+                        return "Blocked redirect: missing Location header."
+                    next_url = urljoin(current_url, loc)
+                    if not _is_public_http_url(next_url):
+                        return "Blocked redirect: destination URL is not a public http/https address."
+                    current_url = next_url
+                    continue
+                break
+            if resp is None:
+                return "Failed to fetch webpage: empty response."
+            if resp.status_code in {301, 302, 303, 307, 308}:
+                return "Blocked webpage: too many redirects."
             resp.raise_for_status()
         soup = BeautifulSoup(resp.text, "html.parser")
         for tag in soup(["script", "style", "noscript"]):
@@ -360,18 +378,67 @@ def fetch_webpage(url: str) -> str:
         return f"Failed to fetch webpage: {exc}"
 
 
+_BLOCKED_PY_MODULES = {
+    "os",
+    "subprocess",
+    "socket",
+    "shutil",
+    "pathlib",
+    "urllib",
+    "httpx",
+    "requests",
+    "ctypes",
+    "multiprocessing",
+    "signal",
+    "sqlite3",
+    "psycopg",
+    "dotenv",
+    "importlib",
+}
+_BLOCKED_PY_CALLS = {"open", "eval", "exec", "__import__", "compile", "breakpoint"}
+
+
+def _validate_python_snippet(code: str) -> str | None:
+    try:
+        tree = ast.parse(code, mode="exec")
+    except SyntaxError as exc:
+        return f"Syntax error: {exc}"
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            for alias in node.names:
+                root = alias.name.split(".", 1)[0]
+                if root in _BLOCKED_PY_MODULES:
+                    return f"Blocked import '{root}' in sandboxed Python runner."
+        elif isinstance(node, ast.ImportFrom):
+            root = (node.module or "").split(".", 1)[0]
+            if root in _BLOCKED_PY_MODULES:
+                return f"Blocked import '{root}' in sandboxed Python runner."
+        elif isinstance(node, ast.Call):
+            if isinstance(node.func, ast.Name) and node.func.id in _BLOCKED_PY_CALLS:
+                return f"Blocked call '{node.func.id}()' in sandboxed Python runner."
+            if isinstance(node.func, ast.Attribute) and node.func.attr in {"environ", "system", "popen"}:
+                return f"Blocked attribute '{node.func.attr}' in sandboxed Python runner."
+    return None
+
+
 @tool
 def run_python_code(code: str) -> str:
     """Run a short Python snippet in isolated mode (5s timeout) for calculations or data processing."""
     if len(code) > 4000:
         return "Code snippet too long (max 4000 characters)."
+    blocked_reason = _validate_python_snippet(code)
+    if blocked_reason:
+        return f"Execution blocked: {blocked_reason}"
     try:
-        proc = subprocess.run(
-            [sys.executable, "-I", "-c", code],
-            capture_output=True,
-            text=True,
-            timeout=5,
-        )
+        with tempfile.TemporaryDirectory() as sandbox_dir:
+            proc = subprocess.run(
+                [sys.executable, "-I", "-c", code],
+                capture_output=True,
+                text=True,
+                timeout=5,
+                cwd=sandbox_dir,
+                env={},
+            )
         output = (proc.stdout or "") + (f"\nSTDERR:\n{proc.stderr}" if proc.stderr else "")
         output = output.strip() or "(completed with no printed output)"
         return output[:4000]
@@ -538,6 +605,52 @@ def edit_attached_image(
         return f"Image editing error: {exc}"
 
 
+@tool
+def compare_my_documents(filenames: str = "", focus: str = "") -> str:
+    """Compare 2 or more uploaded documents side by side (comma-separated filenames, or empty to compare latest docs)."""
+    store = active_doc_store.get()
+    uid = active_user_id.get()
+    if store is None or not uid:
+        return "Document knowledge base is not available."
+    docs = store.list_documents(uid)
+    if len(docs) < 2:
+        if not docs:
+            return "No documents uploaded yet. Upload at least 2 documents to compare."
+        return f"Only 1 document uploaded ({docs[0]['filename']}). Upload another document to compare."
+
+    requested = [n.strip() for n in (filenames or "").split(",") if n.strip()]
+    targets: list[str] = []
+    if requested:
+        for req in requested[:4]:
+            matched = next(
+                (d["filename"] for d in docs if req.lower() in d["filename"].lower()),
+                None,
+            )
+            if matched and matched not in targets:
+                targets.append(matched)
+    if len(targets) < 2:
+        targets = [d["filename"] for d in docs[:3]]
+
+    sections: list[str] = []
+    for fname in targets:
+        chunks = (
+            store.search(user_id=uid, query=f"{fname} {focus}", top_k=2)
+            if focus.strip()
+            else []
+        )
+        # Keep only chunks belonging to this exact document when possible
+        chunks = [c for c in chunks if c["filename"] == fname]
+        if not chunks:
+            chunks = store.get_document_chunks(user_id=uid, filename=fname, start_chunk=0, limit=2)
+        body = "\n\n".join(f"[{c['filename']} | chunk {c['chunk_index'] + 1}]\n{c['content']}" for c in chunks)
+        sections.append(f"=== DOCUMENT: {fname} ===\n{body}")
+    return (
+        f"Side-by-side excerpts for comparison ({', '.join(targets)}). "
+        "Cite exact `[filename | chunk N]` badges in your comparison table:\n\n"
+        + "\n\n".join(sections)
+    )
+
+
 CUSTOM_TOOLS = [
     get_current_datetime,
     calculate,
@@ -547,6 +660,7 @@ CUSTOM_TOOLS = [
     list_my_documents,
     read_my_document,
     search_my_documents,
+    compare_my_documents,
     generate_pdf,
     generate_image,
     edit_attached_image,
