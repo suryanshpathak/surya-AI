@@ -3189,6 +3189,10 @@
               renderFilesTray();
               refreshTurnActions();
               renderFollowUps(pendingTurn, finalReply);
+              // Clear activeAbortController BEFORE starting TTS so barge-in VAD is allowed to open immediately
+              clearInterval(progressTimer);
+              activeAbortController = null;
+              setStreamingUi(false);
               if (autoSpeak && finalReply) {
                 speakText(finalReply, () => {
                   if (autoSpeak && !activeAbortController && typeof startVoiceListening === "function") {
@@ -4240,11 +4244,11 @@
       // Starts mic energy detection while assistant is speaking so the user can interrupt mid-sentence
       startBargeInListening = async () => {
         clearBargeTimer();
-        if (!autoSpeak || activeAbortController || vadActive) return;
+        if (!autoSpeak || vadActive) return;
         if (listening) {
           // Wait briefly for SpeechRecognition to finish releasing the mic before opening VAD
           bargeRestartTimer = setTimeout(() => {
-            if (autoSpeak && !activeAbortController && !vadActive && "speechSynthesis" in window && window.speechSynthesis.speaking) {
+            if (autoSpeak && !vadActive && "speechSynthesis" in window && window.speechSynthesis.speaking) {
               startBargeInListening();
             }
           }, 180);
@@ -4307,15 +4311,18 @@
                 stopSpeaking();
                 showToast("Listening to you...", "success");
                 setTimeout(() => {
-                  if (autoSpeak && !activeAbortController && !listening) {
+                  if (autoSpeak && !listening) {
                     startVoiceListening();
                   }
                 }, 120);
               }
             }
           }, 50);
-        } catch {
+        } catch (err) {
           stopBargeInListening();
+          if (err && (err.name === "NotAllowedError" || err.name === "PermissionDeniedError")) {
+            showToast("Mic access blocked — allow microphone to interrupt by voice.", "error");
+          }
         }
       };
 
