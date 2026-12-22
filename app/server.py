@@ -350,12 +350,13 @@ def create_app(
         response.headers.setdefault(
             "Content-Security-Policy",
             "default-src 'self'; "
-            "script-src 'self' 'unsafe-inline' https://cdn.jsdelivr.net https://checkout.razorpay.com; "
-            "style-src 'self' 'unsafe-inline' https://cdn.jsdelivr.net; "
-            "font-src 'self' data: https://cdn.jsdelivr.net; "
+            "script-src 'self' 'unsafe-inline' https://cdn.jsdelivr.net https://*.razorpay.com; "
+            "style-src 'self' 'unsafe-inline' https://cdn.jsdelivr.net https://*.razorpay.com; "
+            "font-src 'self' data: https://cdn.jsdelivr.net https://*.razorpay.com; "
             "img-src 'self' data: blob: https:; "
-            "connect-src 'self' https://api.razorpay.com; "
-            "frame-src https://api.razorpay.com https://checkout.razorpay.com; "
+            "connect-src 'self' https://*.razorpay.com; "
+            "frame-src 'self' https://*.razorpay.com; "
+            "form-action 'self' https://*.razorpay.com; "
             "base-uri 'self'; frame-ancestors 'none';",
         )
         if app.state.settings.cookie_secure:

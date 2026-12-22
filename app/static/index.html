@@ -4928,60 +4928,91 @@
 
     async function startRazorpayCheckout(planId) {
       const reasonEl = document.getElementById("upgrade-reason");
-      const res = await fetch("/api/billing/create-order", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ plan_id: planId }),
-      });
-      const order = await res.json();
-      if (!res.ok) {
-        reasonEl.textContent = order.detail || "Could not create Razorpay order.";
-        reasonEl.classList.remove("hidden");
-        return;
-      }
+      reasonEl.classList.add("hidden");
+      try {
+        const res = await fetch("/api/billing/create-order", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ plan_id: planId }),
+        });
+        let order = {};
+        try { order = await res.json(); } catch {}
+        if (!res.ok) {
+          const msg = order.detail || `Could not create Razorpay order (HTTP ${res.status}).`;
+          reasonEl.textContent = msg;
+          reasonEl.classList.remove("hidden");
+          showToast(msg, "error");
+          return;
+        }
 
-      await ensureRazorpayLoaded();
-      const rzp = new window.Razorpay({
-        key: order.key_id,
-        amount: order.amount,
-        currency: order.currency,
-        name: "Surya AI",
-        description: order.description,
-        order_id: order.order_id,
-        prefill: order.prefill,
-        theme: { color: "#60a5fa" },
-        handler: async (response) => {
-          const vRes = await fetch("/api/billing/verify-payment", {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({
-              razorpay_order_id: response.razorpay_order_id,
-              razorpay_payment_id: response.razorpay_payment_id,
-              razorpay_signature: response.razorpay_signature,
-            }),
-          });
-          const vData = await vRes.json();
-          if (!vRes.ok) {
-            reasonEl.textContent = vData.detail || "Payment verification failed.";
-            reasonEl.classList.remove("hidden");
-            return;
-          }
-          selectedModelId = vData.subscription.plan_id;
-          await loadBillingState();
-          document.getElementById("upgrade-modal").classList.add("hidden");
-          const invLine = vData.invoice_url
-            ? `\n\n[Download PDF Invoice (${vData.invoice_no})](${vData.invoice_url})`
-            : "";
-          appendMessage(
-            "assistant",
-            `Payment verified via Razorpay! Upgraded to **${vData.subscription.display_name}**.${invLine}`
-          );
-          if (vData.invoice_url) {
-            triggerDirectDownload(vData.invoice_url, `SuryaAI-Invoice-${vData.invoice_no || "receipt"}.pdf`);
-          }
-        },
-      });
-      rzp.open();
+        await ensureRazorpayLoaded();
+        if (!window.Razorpay) {
+          throw new Error("Razorpay Checkout script failed to load. Please disable ad-blockers and retry.");
+        }
+        const rzp = new window.Razorpay({
+          key: order.key_id,
+          amount: order.amount,
+          currency: order.currency,
+          name: "Surya AI",
+          description: order.description,
+          order_id: order.order_id,
+          prefill: order.prefill,
+          theme: { color: "#60a5fa" },
+          handler: async (response) => {
+            try {
+              const vRes = await fetch("/api/billing/verify-payment", {
+                method: "POST",
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify({
+                  razorpay_order_id: response.razorpay_order_id,
+                  razorpay_payment_id: response.razorpay_payment_id,
+                  razorpay_signature: response.razorpay_signature,
+                }),
+              });
+              let vData = {};
+              try { vData = await vRes.json(); } catch {}
+              if (!vRes.ok) {
+                const msg = vData.detail || `Payment verification failed (HTTP ${vRes.status}).`;
+                reasonEl.textContent = msg;
+                reasonEl.classList.remove("hidden");
+                showToast(msg, "error");
+                return;
+              }
+              selectedModelId = vData.subscription.plan_id;
+              await loadBillingState();
+              document.getElementById("upgrade-modal").classList.add("hidden");
+              const invLine = vData.invoice_url
+                ? `\n\n[Download PDF Invoice (${vData.invoice_no})](${vData.invoice_url})`
+                : "";
+              appendMessage(
+                "assistant",
+                `Payment verified via Razorpay! Upgraded to **${vData.subscription.display_name}**.${invLine}`
+              );
+              if (vData.invoice_url) {
+                triggerDirectDownload(vData.invoice_url, `SuryaAI-Invoice-${vData.invoice_no || "receipt"}.pdf`);
+              }
+              showToast(`Upgraded to ${vData.subscription.display_name}! Invoice downloaded.`, "success");
+            } catch (err) {
+              const msg = err?.message || "Payment verification error.";
+              reasonEl.textContent = msg;
+              reasonEl.classList.remove("hidden");
+              showToast(msg, "error");
+            }
+          },
+        });
+        rzp.on("payment.failed", (resp) => {
+          const msg = resp?.error?.description || "Payment was cancelled or failed.";
+          reasonEl.textContent = msg;
+          reasonEl.classList.remove("hidden");
+          showToast(msg, "error");
+        });
+        rzp.open();
+      } catch (err) {
+        const msg = err?.message || "Could not open Razorpay Checkout.";
+        reasonEl.textContent = msg;
+        reasonEl.classList.remove("hidden");
+        showToast(msg, "error");
+      }
     }
 
     async function openUpgradeModal(reason = "", highlightPlan = "") {
