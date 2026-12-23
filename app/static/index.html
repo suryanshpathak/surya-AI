@@ -3126,9 +3126,11 @@
       }
 
       updateStatusPill();
+      const idleTimeoutMs = (imagesToSend.length > 0 || activeMode === "image") ? 120000 : 60000;
+      const idleTimeoutSec = Math.round(idleTimeoutMs / 1000);
       const progressTimer = setInterval(() => {
         if (!streamedText) updateStatusPill();
-        if (Date.now() - lastActivityAt > 35000 && activeAbortController) {
+        if (Date.now() - lastActivityAt > idleTimeoutMs && activeAbortController) {
           timedOut = true;
           activeAbortController.abort();
         }
@@ -3336,7 +3338,7 @@
         } else if (err.name === "AbortError" && timedOut) {
           showRecoveryPrompt(
             "Still taking too long — server may have paused",
-            "No response came back for 35 seconds while processing. Click Retry to send again or upload your file again."
+            `No response came back for ${idleTimeoutSec} seconds while processing. Click Retry to send again or upload your file again.`
           );
         } else {
           const msg = err.message || "Connection lost";

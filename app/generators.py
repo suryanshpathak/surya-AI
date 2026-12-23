@@ -619,7 +619,7 @@ def _edit_cloudflare_image(
     width, height = _natural_edit_dims(source_image_bytes, aspect_ratio)
     url = f"https://api.cloudflare.com/client/v4/accounts/{account_id.strip()}/ai/run/{target_model}"
 
-    with httpx.Client(timeout=90.0) as client:
+    with httpx.Client(timeout=45.0) as client:
         resp = client.post(
             url,
             headers={"Authorization": f"Bearer {api_token.strip()}"},
