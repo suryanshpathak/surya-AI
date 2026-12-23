@@ -2,7 +2,7 @@
 <html lang="en">
 <head>
   <meta charset="UTF-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover, interactive-widget=resizes-content" />
   <meta name="theme-color" content="#0e1117" />
   <meta name="apple-mobile-web-app-capable" content="yes" />
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
@@ -179,7 +179,7 @@
     }
 
     /* ================= CHAT APP VIEW ================= */
-    #app-view { display: flex; height: 100vh; width: 100%; }
+    #app-view { display: flex; height: 100vh; height: 100dvh; width: 100%; overflow: hidden; }
     aside {
       width: 285px;
       background: var(--sidebar);
@@ -1464,14 +1464,72 @@
       outline-offset: -8px;
     }
 
+    /* Mobile drawer backdrop + close button */
+    .sidebar-backdrop {
+      display: none;
+      position: fixed;
+      inset: 0;
+      background: rgba(0, 0, 0, 0.55);
+      backdrop-filter: blur(2px);
+      z-index: 25;
+    }
+    .sidebar-backdrop.open { display: block; }
+    .mobile-close-btn {
+      display: none;
+      background: var(--surface);
+      border: 1px solid var(--border);
+      color: var(--text);
+      border-radius: 9px;
+      width: 34px;
+      height: 34px;
+      place-items: center;
+      font-size: 1.05rem;
+      cursor: pointer;
+      flex-shrink: 0;
+    }
+
     @media (max-width: 820px) {
-      aside { position: fixed; top: 0; left: 0; bottom: 0; z-index: 30; transform: translateX(-100%); }
-      aside.collapsed { width: 285px; padding: 14px; }
+      html, body { width: 100%; overflow-x: hidden; }
+      aside {
+        position: fixed;
+        top: 0;
+        left: 0;
+        bottom: 0;
+        width: min(84vw, 300px);
+        max-width: 300px;
+        z-index: 40;
+        transform: translateX(-105%);
+        transition: transform 0.22s ease;
+        padding-top: calc(14px + env(safe-area-inset-top));
+        padding-bottom: calc(14px + env(safe-area-inset-bottom));
+        padding-left: calc(14px + env(safe-area-inset-left));
+        box-shadow: 0 18px 48px rgba(0, 0, 0, 0.65);
+      }
+      aside.collapsed { width: min(84vw, 300px); padding: 14px; }
       aside.open { transform: translateX(0); }
       .sidebar-collapse-btn { display: none; }
-      .menu-btn { display: inline-block; }
-      .topic-box { max-width: 170px; }
+      .mobile-close-btn { display: grid; }
+      .menu-btn { display: inline-flex; align-items: center; justify-content: center; }
+      header {
+        padding: calc(10px + env(safe-area-inset-top)) 12px 10px 12px;
+        gap: 8px;
+      }
+      .header-left { gap: 8px; min-width: 0; flex: 1; }
+      .model-select { max-width: 155px; font-size: 0.78rem; padding: 6px 8px; }
+      .chat-scroll { padding: 12px 10px 8px; }
+      .composer-wrap {
+        padding: 6px 10px calc(10px + env(safe-area-inset-bottom));
+      }
+      .composer { padding: 8px 10px; border-radius: 18px; }
+      .topic-box { max-width: 160px; }
       .user-bubble { max-width: 90%; }
+      .modal {
+        width: calc(100vw - 20px);
+        max-height: calc(100dvh - 28px);
+        padding: 16px;
+        overflow-y: auto;
+      }
+      button, select, input, textarea { touch-action: manipulation; }
     }
   </style>
 </head>
@@ -1598,10 +1656,12 @@
 
   <!-- ================= MAIN CHAT WORKSPACE ================= -->
   <section id="app-view" class="hidden">
+    <div class="sidebar-backdrop" id="sidebar-backdrop"></div>
     <aside id="sidebar">
       <div class="sidebar-top">
         <div class="brand-row"><span class="spark-grad">Surya AI</span></div>
         <button type="button" class="sidebar-collapse-btn" id="collapse-sidebar-btn" title="Toggle sidebar" aria-label="Toggle sidebar">&#9776;</button>
+        <button type="button" class="mobile-close-btn" id="mobile-close-sidebar-btn" title="Back to chat" aria-label="Close menu">&#10005;</button>
       </div>
 
       <button class="new-chat-btn" id="new-chat-btn" title="New chat"><span>&#43;</span><span class="new-chat-label">New chat</span></button>
@@ -2516,9 +2576,11 @@
       localStorage.setItem("surya_auto_speak", autoSpeak ? "1" : "0");
       updateAutoSpeakLabel();
       closeSettingsPopover();
+      // Return directly to the active chat on mobile instead of trapping user in the sidebar
+      if (typeof closeMobileSidebar === "function") closeMobileSidebar();
       if (autoSpeak) {
         if (typeof unlockVoiceAudio === "function") unlockVoiceAudio();
-        showToast("Hands-free voice ON — speak anytime, even to interrupt!", "success");
+        showToast("Hands-free voice ON — speak your full sentence!", "success");
         if (typeof startVoiceListening === "function") startVoiceListening();
       } else {
         if (typeof stopVoiceListening === "function") stopVoiceListening();
@@ -2899,7 +2961,8 @@
       // without rebuilding the sidebar DOM under the user's cursor.
       currentSessionId = sessionId;
       setActiveSessionRow(sessionId);
-      sidebar.classList.remove("open");
+      if (typeof closeMobileSidebar === "function") closeMobileSidebar();
+      else sidebar.classList.remove("open");
       chatContainer.innerHTML =
         `<div style="padding:28px 12px; color:var(--muted); font-size:0.9rem; display:flex; align-items:center; gap:10px;">` +
         `<div class="typing"><span></span><span></span><span></span></div>` +
@@ -2964,7 +3027,8 @@
       pendingImages = [];
       renderAttachmentChips();
       renderWelcome();
-      sidebar.classList.remove("open");
+      if (typeof closeMobileSidebar === "function") closeMobileSidebar();
+      else sidebar.classList.remove("open");
       messageInput.focus();
     }
 
@@ -4228,25 +4292,34 @@
       }
     };
 
-    // Voice Mic & Hands-Free Conversation with Barge-In Interruption (Web Speech API)
+    // Voice Mic & Hands-Free Conversation — continuous full-sentence capture + barge-in interruption
     const micBtn = document.getElementById("mic-btn");
     const SpeechRec = window.SpeechRecognition || window.webkitSpeechRecognition;
     if (!SpeechRec) {
       micBtn.classList.add("hidden");
     } else {
       const rec = new SpeechRec();
+      rec.continuous = true;
       rec.interimResults = true;
       rec.maxAlternatives = 1;
       let listening = false;
       let bargeInMode = false;
       let bargeRestartTimer = null;
+      let speechSilenceTimer = null;
+      let baseDraftBeforeVoice = "";
+      let sessionFinalText = "";
+      let sessionInterimText = "";
 
       function clearBargeTimer() {
         if (bargeRestartTimer) { clearTimeout(bargeRestartTimer); bargeRestartTimer = null; }
       }
+      function clearSpeechSilenceTimer() {
+        if (speechSilenceTimer) { clearTimeout(speechSilenceTimer); speechSilenceTimer = null; }
+      }
 
       startVoiceListening = () => {
         clearBargeTimer();
+        clearSpeechSilenceTimer();
         if (activeAbortController) return;
         if (listening) {
           bargeInMode = false;
@@ -4256,6 +4329,9 @@
         requestPermission("mic", () => {
           bargeInMode = false;
           stopSpeaking();
+          baseDraftBeforeVoice = messageInput.value.trim();
+          sessionFinalText = "";
+          sessionInterimText = "";
           rec.lang = LANG_LOCALES[activeLanguage] || "en-US";
           try {
             listening = true;
@@ -4393,6 +4469,7 @@
 
       stopVoiceListening = () => {
         clearBargeTimer();
+        clearSpeechSilenceTimer();
         bargeInMode = false;
         if (!listening) return;
         try { rec.stop(); } catch {}
@@ -4407,39 +4484,28 @@
       };
       let handsFreeSubmitting = false;
 
-      rec.onresult = (e) => {
-        let interim = "";
-        let finalText = "";
-        for (let i = e.resultIndex; i < e.results.length; i++) {
-          const chunk = (e.results[i]?.[0]?.transcript || "").trim();
-          if (!chunk) continue;
-          if (e.results[i].isFinal) finalText += (finalText ? " " : "") + chunk;
-          else interim += (interim ? " " : "") + chunk;
-        }
-        const heard = (finalText || interim).trim();
-        if (heard.length < 2) return;
-
-        // User spoke while assistant was speaking -> immediately stop assistant and listen first
-        if (bargeInMode || ("speechSynthesis" in window && window.speechSynthesis.speaking)) {
-          bargeInMode = false;
-          clearBargeTimer();
-          stopSpeaking();
-          showToast("Listening to you...", "success");
-        }
-
-        if (!finalText) return;
+      function commitVoiceUtterance() {
+        clearSpeechSilenceTimer();
+        const combined = [baseDraftBeforeVoice, sessionFinalText, sessionInterimText]
+          .map((s) => String(s || "").trim())
+          .filter(Boolean)
+          .join(" ")
+          .trim();
+        sessionFinalText = "";
+        sessionInterimText = "";
+        baseDraftBeforeVoice = "";
+        if (!combined) return;
+        messageInput.value = combined;
+        messageInput.dispatchEvent(new Event("input"));
         if (autoSpeak) {
-          // If an earlier reply was still streaming, cancel it so we answer the user's new voice first
           if (activeAbortController) {
             if (typeof activeAbortController._markUserStop === "function") activeAbortController._markUserStop();
             try { activeAbortController.abort(); } catch {}
           }
           handsFreeSubmitting = true;
           stopVoiceListening();
-          messageInput.value = (messageInput.value ? messageInput.value + " " : "") + finalText;
           Promise.resolve(sendMessage()).finally(() => {
             handsFreeSubmitting = false;
-            // If no speech started (e.g. short/empty/error reply), keep hands-free loop alive
             setTimeout(() => {
               if (
                 autoSpeak &&
@@ -4451,8 +4517,44 @@
               }
             }, 350);
           });
-        } else {
-          messageInput.value = (messageInput.value ? messageInput.value + " " : "") + finalText;
+        }
+      }
+
+      rec.onresult = (e) => {
+        let finalBuilt = "";
+        let interimBuilt = "";
+        for (let i = 0; i < e.results.length; i++) {
+          const chunk = (e.results[i]?.[0]?.transcript || "").trim();
+          if (!chunk) continue;
+          if (e.results[i].isFinal) finalBuilt += (finalBuilt ? " " : "") + chunk;
+          else interimBuilt += (interimBuilt ? " " : "") + chunk;
+        }
+        const heard = (finalBuilt || interimBuilt).trim();
+        if (heard.length < 2) return;
+
+        // User spoke while assistant was speaking -> immediately stop assistant and listen first
+        if (bargeInMode || ("speechSynthesis" in window && window.speechSynthesis.speaking)) {
+          bargeInMode = false;
+          clearBargeTimer();
+          stopSpeaking();
+          showToast("Listening to you...", "success");
+        }
+
+        sessionFinalText = finalBuilt;
+        sessionInterimText = interimBuilt;
+        // Stream full transcript live into the composer so nothing gets lost across pauses
+        messageInput.value = [baseDraftBeforeVoice, sessionFinalText, sessionInterimText]
+          .map((s) => String(s || "").trim())
+          .filter(Boolean)
+          .join(" ");
+        messageInput.dispatchEvent(new Event("input"));
+
+        // Reset silence timer on every word — only send after 1.8s of actual silence in hands-free mode
+        clearSpeechSilenceTimer();
+        if (autoSpeak) {
+          speechSilenceTimer = setTimeout(() => {
+            commitVoiceUtterance();
+          }, 1800);
         }
       };
       rec.onerror = (e) => {
@@ -5493,7 +5595,23 @@
     };
 
     document.getElementById("new-chat-btn").onclick = startNewChat;
-    document.getElementById("menu-btn").onclick = () => sidebar.classList.toggle("open");
+    const sidebarBackdrop = document.getElementById("sidebar-backdrop");
+    function closeMobileSidebar() {
+      if (typeof closeMobileSidebar === "function") closeMobileSidebar();
+      else sidebar.classList.remove("open");
+      if (sidebarBackdrop) sidebarBackdrop.classList.remove("open");
+    }
+    function openMobileSidebar() {
+      sidebar.classList.add("open");
+      if (sidebarBackdrop) sidebarBackdrop.classList.add("open");
+    }
+    document.getElementById("menu-btn").onclick = () => {
+      if (sidebar.classList.contains("open")) closeMobileSidebar();
+      else openMobileSidebar();
+    };
+    const mobileCloseSidebarBtn = document.getElementById("mobile-close-sidebar-btn");
+    if (mobileCloseSidebarBtn) mobileCloseSidebarBtn.onclick = closeMobileSidebar;
+    if (sidebarBackdrop) sidebarBackdrop.onclick = closeMobileSidebar;
     searchSessionsInput.oninput = () => loadSessions();
     document.getElementById("chat-form").onsubmit = (e) => { e.preventDefault(); sendMessage(); };
 
