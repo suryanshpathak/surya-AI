@@ -1165,10 +1165,17 @@ def create_app(
             raise HTTPException(status_code=400, detail=str(exc)) from exc
         if not updated:
             raise HTTPException(status_code=404, detail="User not found.")
+        clean_role = payload.role.strip().lower()
+        if clean_role == "user":
+            # Reset manual/admin Ultra access back to Free if they have no paid Razorpay order
+            billing: BillingStore = app.state.billing
+            has_paid = any(o.get("status") == "paid" for o in billing.list_orders(user_id))
+            if not has_paid:
+                billing.db.execute("DELETE FROM user_subscriptions WHERE user_id = ?", (user_id,), commit=True)
         app.state.users.log_admin_action(
-            _admin["user_id"], "role_change", target_id=user_id, detail=f"role={payload.role.strip().lower()}"
+            _admin["user_id"], "role_change", target_id=user_id, detail=f"role={clean_role}"
         )
-        return {"user_id": user_id, "role": payload.role.strip().lower()}
+        return {"user_id": user_id, "role": clean_role}
 
     @app.get("/api/admin/audit")
     def admin_audit_logs(
