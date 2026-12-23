@@ -428,6 +428,7 @@ def create_app(
                 model_id=payload.model_id,
                 requests_used=usage_summary["requests_today"],
                 has_images=bool(images),
+                is_admin=(user.get("role") == "admin"),
             )
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
@@ -855,7 +856,9 @@ def create_app(
     def billing_plans(current_user: dict[str, str] = Depends(get_current_user)) -> dict:
         billing: BillingStore = app.state.billing
         agent: ProjectAgent = app.state.agent
-        sub = billing.get_subscription(current_user["user_id"])
+        sub = billing.get_subscription(
+            current_user["user_id"], is_admin=(current_user.get("role") == "admin")
+        )
         usage = agent.usage.get_user_summary(current_user["user_id"])
 
         models_out = []
@@ -1476,6 +1479,7 @@ def create_app(
             user_id=current_user["user_id"],
             model_id=model_id,
             requests_used=usage_summary["requests_today"],
+            is_admin=(current_user.get("role") == "admin"),
         )
         last_prompt = agent.rewind_last_turn(session_id)
         if not last_prompt:
@@ -1500,7 +1504,9 @@ def create_app(
         agent: ProjectAgent = app.state.agent
         billing: BillingStore = app.state.billing
         session_id, topic, model_id, persona, mode, images = _prepare_chat_turn(payload, current_user)
-        sub = billing.get_subscription(current_user["user_id"])
+        sub = billing.get_subscription(
+            current_user["user_id"], is_admin=(current_user.get("role") == "admin")
+        )
         lang = payload.language if payload.language in SURYA_LANGUAGES else "en"
         reply = agent.chat(
             session_id=session_id,
@@ -1525,7 +1531,9 @@ def create_app(
         agent: ProjectAgent = app.state.agent
         billing: BillingStore = app.state.billing
         session_id, topic, model_id, persona, mode, images = _prepare_chat_turn(payload, current_user)
-        sub = billing.get_subscription(current_user["user_id"])
+        sub = billing.get_subscription(
+            current_user["user_id"], is_admin=(current_user.get("role") == "admin")
+        )
         lang = payload.language if payload.language in SURYA_LANGUAGES else "en"
 
         def event_stream():
@@ -1624,7 +1632,7 @@ def create_app(
         agent: ProjectAgent = app.state.agent
         billing: BillingStore = app.state.billing
         uid = current_user["user_id"]
-        sub = billing.get_subscription(uid)
+        sub = billing.get_subscription(uid, is_admin=(current_user.get("role") == "admin"))
         return {
             "files": agent.files.list_files(uid),
             "image_quota": agent.files.get_daily_image_quota(
@@ -1860,7 +1868,7 @@ def create_app(
         agent: ProjectAgent = app.state.agent
         billing: BillingStore = app.state.billing
         uid = current_user["user_id"]
-        sub = billing.get_subscription(uid)
+        sub = billing.get_subscription(uid, is_admin=(current_user.get("role") == "admin"))
         return {
             "usage": agent.usage.get_user_summary(uid),
             "subscription": sub,

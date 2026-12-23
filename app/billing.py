@@ -69,8 +69,19 @@ class BillingStore:
     def razorpay_configured(self) -> bool:
         return bool(self.settings.razorpay_key_id and self.settings.razorpay_key_secret)
 
-    def get_subscription(self, user_id: str) -> dict:
-        """Return active subscription state, downgrading expired paid plans to free."""
+    def get_subscription(self, user_id: str, is_admin: bool = False) -> dict:
+        """Return active subscription state; admins automatically get Surya Ultra Unlimited."""
+        if is_admin:
+            spec = SURYA_MODELS["surya-ultra"]
+            return {
+                "plan_id": spec.model_id,
+                "display_name": spec.display_name,
+                "tier": spec.tier,
+                "expires_at": "",
+                "is_expired": False,
+                "message_limit": 0,
+                "daily_image_limit": 0,
+            }
         row = self.db.fetchone(
             "SELECT user_id, plan_id, tier, expires_at, updated_at FROM user_subscriptions WHERE user_id = ?",
             (user_id,),
@@ -121,10 +132,11 @@ class BillingStore:
         model_id: str | None,
         requests_used: int,
         has_images: bool = False,
+        is_admin: bool = False,
     ) -> SuryaModelSpec:
-        """Enforce Surya model tier access, vision access, and long-time usage quotas."""
+        """Enforce Surya model tier access, vision access, and daily usage quotas."""
         target = get_model_spec(model_id)
-        sub = self.get_subscription(user_id)
+        sub = self.get_subscription(user_id, is_admin=is_admin)
 
         if not plan_allows_model(sub["tier"], target):
             reason = (
