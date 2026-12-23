@@ -314,20 +314,18 @@ def test_surya_models_quota_restriction_and_razorpay_upgrade(tmp_path: Path, mon
         assert locked.status_code == 402
         assert locked.json()["code"] == "MODEL_LOCKED"
 
-        # Vision on free tier rejected with 402
-        vision_locked = client.post(
+        # Vision / photo editing IS allowed on free tier (counts against daily 20 images/day quota)
+        vision_ok = client.post(
             "/api/chat",
             json={
-                "message": "Describe image",
+                "message": "Edit image stylish",
                 "model_id": "surya-mini",
                 "images": [{"mime_type": "image/png", "data": "AAAA"}],
             },
         )
-        assert vision_locked.status_code == 402
-        assert vision_locked.json()["code"] == "VISION_LOCKED"
+        assert vision_ok.status_code == 200
 
-        # Use up 2 free messages, 3rd triggers QUOTA_EXCEEDED
-        assert client.post("/api/chat", json={"message": "Msg 1", "model_id": "surya-mini"}).status_code == 200
+        # 2nd free message succeeds, 3rd triggers QUOTA_EXCEEDED
         assert client.post("/api/chat", json={"message": "Msg 2", "model_id": "surya-mini"}).status_code == 200
         quota_hit = client.post("/api/chat", json={"message": "Msg 3", "model_id": "surya-mini"})
         assert quota_hit.status_code == 402

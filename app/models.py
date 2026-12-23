@@ -33,7 +33,7 @@ SURYA_MODELS: dict[str, SuryaModelSpec] = {
         daily_image_limit=20,
         max_context_messages=12,
         allow_tools=True,
-        allow_vision=False,
+        allow_vision=True,
         temperature=0.6,
     ),
     "surya-core": SuryaModelSpec(
