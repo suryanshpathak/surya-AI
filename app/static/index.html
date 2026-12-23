@@ -4301,7 +4301,9 @@
       micBtn.classList.add("hidden");
     } else {
       const rec = new SpeechRec();
-      rec.continuous = true;
+      // Android Chrome/WebView has a known bug where continuous=true suppresses onresult;
+      // use continuous=true on desktop and auto-restarting single-utterance capture on Android.
+      rec.continuous = !/Android/i.test(navigator.userAgent || "");
       rec.interimResults = true;
       rec.maxAlternatives = 1;
       let listening = false;
@@ -5599,8 +5601,7 @@
     document.getElementById("new-chat-btn").onclick = startNewChat;
     const sidebarBackdrop = document.getElementById("sidebar-backdrop");
     function closeMobileSidebar() {
-      if (typeof closeMobileSidebar === "function") closeMobileSidebar();
-      else sidebar.classList.remove("open");
+      sidebar.classList.remove("open");
       if (sidebarBackdrop) sidebarBackdrop.classList.remove("open");
     }
     function openMobileSidebar() {
