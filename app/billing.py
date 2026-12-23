@@ -143,8 +143,8 @@ class BillingStore:
 
         if sub["message_limit"] > 0 and requests_used >= sub["message_limit"]:
             raise UpgradeRequiredError(
-                "You have reached your current plan allowance for continued use. "
-                "Upgrade your plan via Razorpay for unlimited messages and images.",
+                f"You have reached your daily limit of {sub['message_limit']} messages today. "
+                "Your quota resets daily at 00:00 UTC — upgrade via Razorpay for unlimited messages and images.",
                 required_plan="surya-core" if sub["tier"] == "free" else "surya-ultra",
                 code="QUOTA_EXCEEDED",
             )

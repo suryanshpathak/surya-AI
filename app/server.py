@@ -426,7 +426,7 @@ def create_app(
             spec = billing.check_chat_access(
                 user_id=user["user_id"],
                 model_id=payload.model_id,
-                requests_used=usage_summary["requests"],
+                requests_used=usage_summary["requests_today"],
                 has_images=bool(images),
             )
         except ValueError as exc:
@@ -1475,7 +1475,7 @@ def create_app(
         spec = billing.check_chat_access(
             user_id=current_user["user_id"],
             model_id=model_id,
-            requests_used=usage_summary["requests"],
+            requests_used=usage_summary["requests_today"],
         )
         last_prompt = agent.rewind_last_turn(session_id)
         if not last_prompt:

@@ -314,6 +314,14 @@ class UsageStore:
         rows = self.db.fetchall("SELECT mode, COUNT(*) AS cnt FROM usage_logs GROUP BY mode")
         return {str(r.get("mode") or "chat"): int(r["cnt"]) for r in rows}
 
+    def count_requests_today(self, user_id: str) -> int:
+        today_prefix = datetime.now(timezone.utc).strftime("%Y-%m-%d") + "%"
+        row = self.db.fetchone(
+            "SELECT COUNT(*) AS cnt FROM usage_logs WHERE user_id = ? AND created_at LIKE ?",
+            (user_id, today_prefix),
+        )
+        return int(row["cnt"]) if row else 0
+
     def get_user_summary(self, user_id: str) -> dict[str, int]:
         row = self.db.fetchone(
             """
@@ -327,7 +335,13 @@ class UsageStore:
             """,
             (user_id,),
         )
-        return {k: int(v) for k, v in row.items()} if row else {"requests": 0, "prompt_tokens": 0, "completion_tokens": 0, "total_tokens": 0}
+        out = (
+            {k: int(v) for k, v in row.items()}
+            if row
+            else {"requests": 0, "prompt_tokens": 0, "completion_tokens": 0, "total_tokens": 0}
+        )
+        out["requests_today"] = self.count_requests_today(user_id)
+        return out
 
     def close(self) -> None:
         self.db.close()

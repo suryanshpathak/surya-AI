@@ -5045,7 +5045,7 @@
         const card = document.createElement("div");
         card.className = `plan-card ${m.model_id === highlightPlan ? "highlight" : ""}`;
         const priceLabel = m.price_inr === 0 ? "Free" : `Rs.${m.price_inr} / ${m.duration_days}d`;
-        const msgLabel = (m.message_limit || 0) <= 0 ? "Unlimited messages" : `${m.message_limit} messages`;
+        const msgLabel = (m.message_limit || 0) <= 0 ? "Unlimited messages" : `${m.message_limit} messages/day`;
         const imgLabel = (m.daily_image_limit || 0) <= 0 ? "Unlimited images/day" : `${m.daily_image_limit} images/day`;
         card.innerHTML = `
           <div>
