@@ -186,6 +186,12 @@ class FeedbackRequest(BaseModel):
     rating: int = Field(...)
 
 
+class ReportReplyRequest(BaseModel):
+    message_index: int = Field(default=0, ge=0)
+    reason: str = Field(default="Inappropriate or harmful content", max_length=200)
+    snippet: str = Field(default="", max_length=180)
+
+
 class AdminRoleUpdateRequest(BaseModel):
     role: str
 
@@ -1256,6 +1262,29 @@ def create_app(
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
         return {"status": "saved", "message_index": payload.message_index, "rating": payload.rating}
+
+    @app.post("/api/sessions/{session_id}/report")
+    def report_ai_reply(
+        session_id: str,
+        payload: ReportReplyRequest,
+        current_user: dict[str, str] = Depends(get_current_user),
+    ) -> dict[str, str]:
+        agent: ProjectAgent = app.state.agent
+        meta = agent.sessions.get_session(session_id, user_id=current_user["user_id"])
+        if meta is None:
+            raise HTTPException(status_code=404, detail="Session not found.")
+        reason = payload.reason.strip() or "Inappropriate or harmful content"
+        snippet = payload.snippet.strip().replace("\n", " ")[:120]
+        app.state.users.log_admin_action(
+            admin_user_id=current_user["user_id"],
+            action="content_report",
+            target_id=f"{session_id}:{payload.message_index}",
+            detail=f"{reason} | {snippet}",
+        )
+        return {
+            "status": "reported",
+            "message": "Thank you — this reply has been reported for safety review.",
+        }
 
     @app.get("/api/shares")
     def list_my_shares(current_user: dict[str, str] = Depends(get_current_user)) -> dict:

@@ -2649,6 +2649,36 @@
           rateBtn.dataset.label = label;
           bar.appendChild(rateBtn);
         }
+
+        const reportBtn = document.createElement("button");
+        reportBtn.type = "button";
+        reportBtn.className = "msg-action-btn";
+        reportBtn.textContent = "Report";
+        reportBtn.title = "Report inappropriate or harmful AI content";
+        reportBtn.onclick = async () => {
+          const reason = window.prompt(
+            "Report this AI reply — briefly enter the reason (e.g. Harmful, Inappropriate, Spam, Inaccurate):",
+            "Inappropriate or harmful content"
+          );
+          if (reason === null) return;
+          const res = await fetch(`/api/sessions/${currentSessionId}/report`, {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+              message_index: aiIndex,
+              reason: reason.trim() || "Inappropriate or harmful content",
+              snippet: String(rawText || "").slice(0, 140),
+            }),
+          });
+          if (res.ok) {
+            reportBtn.textContent = "Reported";
+            reportBtn.disabled = true;
+            showToast("Thank you — reply reported for safety review.", "success");
+          } else {
+            showToast("Could not submit report. Please try again.", "error");
+          }
+        };
+        bar.appendChild(reportBtn);
       }
 
       if (isLast && currentSessionId) {
