@@ -63,10 +63,13 @@ SURYA_MODES: dict[str, tuple[str, str]] = {
         "Create image",
         "ACTIVE MODE: Surya Image Studio. Your primary job is to produce the highest-quality image possible. "
         "Carefully expand the user's request into a rich, detailed visual prompt (subject, composition, lighting, "
-        "colors, camera angle, clean professional finish). If a photo is attached or previously uploaded in this chat "
-        "and the user wants to edit/transform it, call `edit_attached_image`. Otherwise call `generate_image` "
-        "immediately. Include the exact returned `![...](/api/files/...)` tag so the preview and direct Download "
-        "button appear inside the chat.",
+        "colors, camera angle, clean professional finish). NEVER add unrequested text, words, slogans, titles, "
+        "or typography inside banners or photos unless the user explicitly provides exact quoted text — describe "
+        "clean visual graphics/photography only so no garbled language appears. If a photo is attached or previously "
+        "uploaded in this chat and the user wants to edit/transform it, call `edit_attached_image` keeping the "
+        "user's EXACT face, identity, expression, and faithfully applying every styling change the user asked for. "
+        "Otherwise call `generate_image` immediately. Include the exact returned `![...](/api/files/...)` tag so "
+        "the preview and direct Download button appear inside the chat.",
     ),
     "deep_research": (
         "Deep research",

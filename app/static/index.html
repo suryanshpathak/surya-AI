@@ -1772,7 +1772,7 @@
           <div class="attachments-preview hidden" id="attachments-preview"></div>
           <div class="composer-row">
             <input type="file" id="doc-upload-input" class="hidden" accept=".pdf,.docx,.xlsx,.txt,.md,.py,.json,.csv,.log,.png,.jpg,.jpeg,.webp" />
-            <input type="file" id="img-upload-input" class="hidden" accept="image/png,image/jpeg,image/webp,image/gif" />
+            <input type="file" id="img-upload-input" class="hidden" accept="image/png,image/jpeg,image/webp,image/gif" multiple />
             <input type="file" id="camera-upload-input" class="hidden" accept="image/*" capture="environment" />
             <div class="plus-anchor">
               <button type="button" class="plus-btn" id="plus-menu-btn" title="Add files, photos, or tools" aria-label="Add files, photos, or tools" aria-expanded="false">+</button>
@@ -4199,19 +4199,33 @@
     };
 
     imgUploadInput.onchange = () => {
-      const file = imgUploadInput.files[0];
+      const files = Array.from(imgUploadInput.files || []);
       imgUploadInput.value = "";
-      if (!file) return;
-      const reader = new FileReader();
-      reader.onload = () => {
-        const result = String(reader.result || "");
-        const [, b64] = result.split(",", 2);
-        if (b64) {
-          pendingImages.push({ name: file.name, mime_type: file.type || "image/png", data: b64 });
-          renderAttachmentChips();
-        }
-      };
-      reader.readAsDataURL(file);
+      if (!files.length) return;
+      const MAX_IMAGES = 6;
+      const slots = Math.max(0, MAX_IMAGES - pendingImages.length);
+      if (slots === 0) {
+        showToast(`You can attach up to ${MAX_IMAGES} images per message.`, "error");
+        return;
+      }
+      const chosen = files.slice(0, slots);
+      if (files.length > slots) {
+        showToast(`Attached ${chosen.length} image(s) (max ${MAX_IMAGES} per message).`, "success");
+      } else if (chosen.length > 1) {
+        showToast(`Adding ${chosen.length} photos...`, "success");
+      }
+      for (const file of chosen) {
+        const reader = new FileReader();
+        reader.onload = () => {
+          const result = String(reader.result || "");
+          const [, b64] = result.split(",", 2);
+          if (b64) {
+            pendingImages.push({ name: file.name, mime_type: file.type || "image/png", data: b64 });
+            renderAttachmentChips();
+          }
+        };
+        reader.readAsDataURL(file);
+      }
     };
 
     // Voice Mic & Hands-Free Conversation with Barge-In Interruption (Web Speech API)

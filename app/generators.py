@@ -529,12 +529,65 @@ def _parse_cf_image_response(resp: httpx.Response) -> tuple[bytes, str]:
     return raw, _detect_image_mime(raw, "image/jpeg")
 
 
+def _sanitize_image_gen_prompt(prompt: str) -> str:
+    """Prevent random/garbled foreign text on generated images & banners."""
+    cleaned = (prompt or "").strip()
+    if not cleaned:
+        return cleaned
+    lower = cleaned.lower()
+    has_quoted_text = bool(re.search(r'["\'][^"\']{2,}["\']', cleaned))
+    explicit_text_words = any(
+        kw in lower for kw in ("with text", "text saying", "write the words", "caption reading", "title reading")
+    )
+    if has_quoted_text or explicit_text_words:
+        return (
+            f"{cleaned}. Render ONLY the exact requested English text cleanly and legibly; "
+            "no extra random words, no gibberish characters, no foreign script, no watermark."
+        )
+    return (
+        f"{cleaned}. Clean visual composition only: strictly NO text, NO words, NO letters, "
+        "NO numbers, NO typography, NO captions, NO slogans, NO logos, NO watermark, NO random language."
+    )
+
+
+def _build_face_preserving_edit_prompt(prompt: str) -> str:
+    """Anchor the original person's exact face identity while applying requested styling changes."""
+    cleaned = (prompt or "").strip()
+    return (
+        "Preserve the EXACT same person from the reference photo (input_image_0): keep identical face shape, "
+        "facial structure, eyes, eyebrows, nose, lips, jawline, skin tone, hairline, beard, age, and natural expression. "
+        "Do NOT replace, swap, beautify away, distort, or alter the person's identity or face. "
+        f"Apply ONLY these requested changes faithfully: {cleaned}. "
+        "Keep lighting natural and photorealistic so the face blends seamlessly. "
+        "NO text, NO letters, NO logos, NO watermark."
+    )
+
+
+def _natural_edit_dims(source_image_bytes: bytes, aspect_ratio: str = "1:1") -> tuple[int, int]:
+    """Preserve the uploaded photo's natural aspect ratio when no explicit non-square ratio is requested."""
+    if aspect_ratio and aspect_ratio != "1:1":
+        return _aspect_to_dims(aspect_ratio)
+    try:
+        img = Image.open(io.BytesIO(source_image_bytes))
+        w, h = img.size
+        if w > 0 and h > 0:
+            scale = min(1024 / max(w, h), 1.0)
+            if max(w, h) < 768:
+                scale = 768 / max(w, h)
+            nw = max(512, min(1024, int(round((w * scale) / 64) * 64)))
+            nh = max(512, min(1024, int(round((h * scale) / 64) * 64)))
+            return nw, nh
+    except Exception:
+        pass
+    return _aspect_to_dims(aspect_ratio)
+
+
 def _generate_cloudflare_image(
     prompt: str,
     account_id: str,
     api_token: str,
     model: str = "@cf/black-forest-labs/flux-1-schnell",
-    steps: int = 4,
+    steps: int = 6,
 ) -> tuple[bytes, str]:
     """Generate an image via Cloudflare Workers AI free/paid REST API."""
     target_model = (model or "@cf/black-forest-labs/flux-1-schnell").strip()
@@ -563,7 +616,7 @@ def _edit_cloudflare_image(
     """Edit/transform an uploaded photo via Cloudflare Workers AI FLUX.2 multipart endpoint."""
     target_model = (model or "@cf/black-forest-labs/flux-2-klein-4b").strip()
     ref_bytes, ref_mime = _resize_reference_image(source_image_bytes, max_side=511)
-    width, height = _aspect_to_dims(aspect_ratio)
+    width, height = _natural_edit_dims(source_image_bytes, aspect_ratio)
     url = f"https://api.cloudflare.com/client/v4/accounts/{account_id.strip()}/ai/run/{target_model}"
 
     with httpx.Client(timeout=90.0) as client:
@@ -592,8 +645,8 @@ def edit_image_bytes(
     cf_edit_model: str = "@cf/black-forest-labs/flux-2-klein-4b",
 ) -> tuple[bytes, str]:
     """Edit an attached photo via Cloudflare FLUX.2 (preferred free tier) or Google Gemini Image."""
-    cleaned_prompt = (prompt or "").strip()
-    if not cleaned_prompt:
+    cleaned_prompt = _build_face_preserving_edit_prompt((prompt or "").strip())
+    if not (prompt or "").strip():
         raise ValueError("Edit prompt cannot be empty.")
     if not source_image_bytes:
         raise ValueError("No source image provided for editing.")
@@ -666,7 +719,7 @@ def generate_image_bytes(
     cf_image_model: str = "@cf/black-forest-labs/flux-1-schnell",
 ) -> tuple[bytes, str]:
     """Generate an image via Cloudflare Workers AI (preferred when configured) or Google GenAI."""
-    cleaned_prompt = (prompt or "").strip()
+    cleaned_prompt = _sanitize_image_gen_prompt((prompt or "").strip())
     if not cleaned_prompt:
         raise ValueError("Image prompt cannot be empty.")
 

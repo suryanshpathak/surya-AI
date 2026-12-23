@@ -1233,7 +1233,8 @@ def test_cloudflare_workers_ai_image_generation(monkeypatch) -> None:
     assert mime == "image/jpeg"
     assert "acc_123/ai/run/@cf/black-forest-labs/flux-1-schnell" in captured[0]["url"]
     assert captured[0]["headers"]["Authorization"] == "Bearer tok_xyz"
-    assert captured[0]["json"]["steps"] == 4
+    assert captured[0]["json"]["steps"] == 6
+    assert "NO text" in captured[0]["json"]["prompt"]
 
     # 2. Direct binary image/png response support
     out_png, mime_png = generate_image_bytes(
