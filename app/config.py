@@ -173,9 +173,9 @@ def load_settings() -> Settings:
     }
 
     try:
-        free_limit = max(1, int(os.getenv("FREE_MESSAGE_LIMIT", "20")))
+        free_limit = max(1, int(os.getenv("FREE_MESSAGE_LIMIT", "500")))
     except ValueError:
-        free_limit = 20
+        free_limit = 500
 
     try:
         daily_image_limit = max(1, int(os.getenv("DAILY_IMAGE_LIMIT", "20")))

@@ -809,13 +809,23 @@ class GeneratedFileStore:
         return int(row["cnt"]) if row else 0
 
     def get_daily_image_quota(self, user_id: str, daily_limit: int = 20) -> dict:
-        limit = max(1, int(daily_limit))
+        raw_limit = int(daily_limit)
         used = self.count_images_today(user_id)
+        if raw_limit <= 0:
+            return {
+                "used": used,
+                "limit": 0,
+                "remaining": -1,
+                "reached": False,
+                "unlimited": True,
+            }
+        limit = max(1, raw_limit)
         return {
             "used": used,
             "limit": limit,
             "remaining": max(0, limit - used),
             "reached": used >= limit,
+            "unlimited": False,
         }
 
     def get_daily_counts(self) -> dict[str, int]:
@@ -1048,11 +1058,13 @@ def build_invoice_pdf_bytes(
     story.append(Spacer(1, 16))
 
     # 3. Itemized Line-Item Table
+    msg_txt = "Unlimited messages" if int(message_limit) <= 0 else f"Up to {message_limit:,} messages"
+    img_txt = "Unlimited AI images/day" if int(daily_image_limit) <= 0 else f"{daily_image_limit} AI images/day"
     desc_html = (
         f"<b>{xml_escape(plan_name)}</b> ({xml_escape(plan_tier.upper())} Plan)<br/>"
         f"<font size='8.3' color='#475569'>"
-        f"Duration: {duration_days} days &bull; Up to {message_limit:,} messages/month &bull; "
-        f"{daily_image_limit} AI images/day &bull; Vision, PDF &amp; Tools included<br/>"
+        f"Duration: {duration_days} days &bull; {msg_txt} &bull; "
+        f"{img_txt} &bull; Vision, PDF &amp; Tools included<br/>"
         f"Valid through: {xml_escape(exp_str)}"
         "</font>"
     )

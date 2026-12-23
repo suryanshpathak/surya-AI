@@ -534,9 +534,14 @@ def generate_image(
         if sink is not None:
             sink.append(saved)
         kb = round(saved["size_bytes"] / 1024, 1)
+        q_note = (
+            f"Daily image quota: {updated['used']} generated today (Unlimited plan)."
+            if updated.get("unlimited")
+            else f"Daily image quota: {updated['used']}/{updated['limit']} used ({updated['remaining']} remaining today)."
+        )
         return (
             f"Generated image '{saved['filename']}' (file_id: {saved['file_id']}, {kb} KB). "
-            f"Daily image quota: {updated['used']}/{updated['limit']} used ({updated['remaining']} remaining today).\n"
+            f"{q_note}\n"
             f"Include this exact line in your reply so the image preview and direct Download button render inside the chat (do not tell the user to go elsewhere):\n"
             f"![{saved['filename']}]({saved['url']})"
         )
@@ -595,9 +600,14 @@ def edit_attached_image(
         if sink is not None:
             sink.append(saved)
         kb = round(saved["size_bytes"] / 1024, 1)
+        q_note = (
+            f"Daily image quota: {updated['used']} generated today (Unlimited plan)."
+            if updated.get("unlimited")
+            else f"Daily image quota: {updated['used']}/{updated['limit']} used ({updated['remaining']} remaining today)."
+        )
         return (
             f"Edited image saved as '{saved['filename']}' (file_id: {saved['file_id']}, {kb} KB). "
-            f"Daily image quota: {updated['used']}/{updated['limit']} used ({updated['remaining']} remaining today).\n"
+            f"{q_note}\n"
             f"Include this exact line in your reply so the edited image preview and direct Download button render inside the chat:\n"
             f"![{saved['filename']}]({saved['url']})"
         )

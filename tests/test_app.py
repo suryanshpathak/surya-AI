@@ -1163,9 +1163,14 @@ def test_daily_image_quota_20_per_day_and_isolation(tmp_path: Path, monkeypatch)
 
         # /api/files and /api/usage report quota reached accurately
         files_q = client.get("/api/files").json()["image_quota"]
-        assert files_q == {"used": 20, "limit": 20, "remaining": 0, "reached": True}
+        assert files_q == {"used": 20, "limit": 20, "remaining": 0, "reached": True, "unlimited": False}
         usage_q = client.get("/api/usage").json()["image_quota"]
-        assert usage_q == {"used": 20, "limit": 20, "remaining": 0, "reached": True}
+        assert usage_q == {"used": 20, "limit": 20, "remaining": 0, "reached": True, "unlimited": False}
+
+        # Paid unlimited tier (daily_limit=0) never reaches quota
+        unlim_q = agent.files.get_daily_image_quota(me["user_id"], daily_limit=0)
+        assert unlim_q["reached"] is False
+        assert unlim_q["unlimited"] is True
 
         # Another user has their own fresh 0/20 quota
         assert agent.files.get_daily_image_quota("other-user-id", daily_limit=20) == {
@@ -1173,6 +1178,7 @@ def test_daily_image_quota_20_per_day_and_isolation(tmp_path: Path, monkeypatch)
             "limit": 20,
             "remaining": 20,
             "reached": False,
+            "unlimited": False,
         }
 
     users.close()
@@ -1482,10 +1488,13 @@ def test_pin_chats_gems_canvas_compare_ocr_tiers_smart_titles_and_analytics(tmp_
         ).status_code == 200
         me = client.get("/api/auth/me").json()["user"]
 
-        # 3. Per-tier daily image limits exposed on billing plans
+        # 3. Free tier has 500 messages / 20 images/day; paid tiers are unlimited (0)
         plans = client.get("/api/billing/plans").json()["models"]
         limits = {m["model_id"]: m["daily_image_limit"] for m in plans}
-        assert limits == {"surya-mini": 20, "surya-core": 40, "surya-ultra": 100}
+        assert limits == {"surya-mini": 20, "surya-core": 0, "surya-ultra": 0}
+        msg_limits = {m["model_id"]: m["message_limit"] for m in plans}
+        assert msg_limits["surya-core"] == 0
+        assert msg_limits["surya-ultra"] == 0
 
         # 4. Pin / Unpin chats keeps pinned chat at top of list
         c1 = client.post("/api/chat", json={"message": "Can you write a poem?", "mode": "learning"}).json()

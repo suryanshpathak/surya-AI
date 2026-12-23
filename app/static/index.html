@@ -5045,11 +5045,13 @@
         const card = document.createElement("div");
         card.className = `plan-card ${m.model_id === highlightPlan ? "highlight" : ""}`;
         const priceLabel = m.price_inr === 0 ? "Free" : `Rs.${m.price_inr} / ${m.duration_days}d`;
+        const msgLabel = (m.message_limit || 0) <= 0 ? "Unlimited messages" : `${m.message_limit} messages`;
+        const imgLabel = (m.daily_image_limit || 0) <= 0 ? "Unlimited images/day" : `${m.daily_image_limit} images/day`;
         card.innerHTML = `
           <div>
             <h4>${escapeHtml(m.display_name)}</h4>
             <div class="plan-price">${priceLabel}</div>
-            <div class="plan-desc">${escapeHtml(m.tagline)}<br/><br/>Images: ${m.daily_image_limit || 20}/day${m.allow_vision ? " &bull; Vision enabled" : ""}</div>
+            <div class="plan-desc">${escapeHtml(m.tagline)}<br/><br/>${msgLabel} &bull; ${imgLabel}${m.allow_vision ? " &bull; Vision enabled" : ""}</div>
           </div>
         `;
         const btn = document.createElement("button");
